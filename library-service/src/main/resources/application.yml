@@ -4,6 +4,12 @@ server:
 spring:
   application:
     name: library
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:library}
+    password: ${RABBITMQ_PASSWORD:library}
+    connection-timeout: 3s
   datasource:
     url: jdbc:postgresql://localhost:5432/library
     username: library
@@ -26,7 +32,6 @@ spring:
             redirect-uri: "{baseUrl}/login/oauth2/code/{registrationId}"
         provider:
           keycloak:
-            issuer-uri: http://localhost:8180/realms/library
             user-name-attribute: preferred_username
       resourceserver:
         jwt:
@@ -39,3 +44,33 @@ library:
     queue-capacity: 10
     simulated-delay-ms: 1000     # імітація повільного виклику (лист / PDF / зовнішній сервіс)
     report-timeout-ms: 5000      # максимальне очікування результату в BookReportService
+
+---
+spring:
+  config:
+    activate:
+      on-profile: "!docker"
+  security:
+    oauth2:
+      client:
+        provider:
+          keycloak:
+            issuer-uri: http://localhost:8180/realms/library
+
+---
+spring:
+  config:
+    activate:
+      on-profile: docker
+  security:
+    oauth2:
+      client:
+        provider:
+          keycloak:
+            authorization-uri: http://localhost:8180/realms/library/protocol/openid-connect/auth
+            token-uri: http://keycloak:8080/realms/library/protocol/openid-connect/token
+            user-info-uri: http://keycloak:8080/realms/library/protocol/openid-connect/userinfo
+            jwk-set-uri: http://keycloak:8080/realms/library/protocol/openid-connect/certs
+      resourceserver:
+        jwt:
+          jwk-set-uri: http://keycloak:8080/realms/library/protocol/openid-connect/certs

@@ -4,6 +4,8 @@ import com.example.library.async.EmailSender;
 import com.example.library.aop.RateLimited;
 import com.example.library.aop.Retry;
 import com.example.library.dto.BookDto;
+import com.example.library.event.BookEvent;
+import com.example.library.event.BookEventType;
 import com.example.library.entity.Book;
 import com.example.library.exception.DuplicateResourceException;
 import com.example.library.exception.ResourceNotFoundException;
@@ -11,12 +13,16 @@ import com.example.library.mapper.BookMapper;
 import com.example.library.repository.BookRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @Transactional(readOnly = true)
@@ -27,11 +33,16 @@ public class BookService {
     private final BookRepository repository;
     private final BookMapper mapper;
     private final EmailSender emailSender;
+    private final ApplicationEventPublisher events;
+    private final Clock clock;
 
-    public BookService(BookRepository repository, BookMapper mapper, EmailSender emailSender) {
+    public BookService(BookRepository repository, BookMapper mapper, EmailSender emailSender,
+                       ApplicationEventPublisher events, Clock clock) {
         this.repository = repository;
         this.mapper = mapper;
         this.emailSender = emailSender;
+        this.events = events;
+        this.clock = clock;
     }
 
     @Retry(maxAttempts = 3)
@@ -56,6 +67,7 @@ public class BookService {
         }
         BookDto saved = mapper.toDto(repository.save(mapper.toEntity(dto)));
         notifyBookCreated(saved);
+        publishEvent(BookEventType.BOOK_CREATED, saved.getId(), saved.getTitle(), saved.getIsbn());
         return saved;
     }
 
@@ -76,7 +88,9 @@ public class BookService {
             throw new DuplicateResourceException("Book with ISBN " + dto.getIsbn() + " already exists");
         }
         mapper.updateEntity(dto, book);
-        return mapper.toDto(repository.save(book));
+        BookDto updated = mapper.toDto(repository.save(book));
+        publishEvent(BookEventType.BOOK_UPDATED, updated.getId(), updated.getTitle(), updated.getIsbn());
+        return updated;
     }
 
     // Обмеження доступу на рівні методу: видаляти може тільки ADMIN
@@ -84,7 +98,13 @@ public class BookService {
     @PreAuthorize("hasRole('ADMIN')")
     @Transactional
     public void delete(Long id) {
-        repository.delete(getEntity(id));
+        Book book = getEntity(id);
+        repository.delete(book);
+        publishEvent(BookEventType.BOOK_DELETED, book.getId(), book.getTitle(), book.getIsbn());
+    }
+
+    private void publishEvent(BookEventType type, Long bookId, String title, String isbn) {
+        events.publishEvent(new BookEvent(UUID.randomUUID(), type, bookId, title, isbn, Instant.now(clock)));
     }
 
     private Book getEntity(Long id) {

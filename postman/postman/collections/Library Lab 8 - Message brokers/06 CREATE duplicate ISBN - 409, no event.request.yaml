@@ -1,0 +1,20 @@
+$kind: http-request
+name: 06 CREATE duplicate ISBN -> 409, no event
+url: "{{baseUrl}}/api/books"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "title": "Refactoring, updated",
+      "author": "Martin Fowler",
+      "isbn": "9780201485677",
+      "publishedYear": 1999
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('409', () => pm.response.to.have.status(409));
+    language: text/javascript
+order: 6000

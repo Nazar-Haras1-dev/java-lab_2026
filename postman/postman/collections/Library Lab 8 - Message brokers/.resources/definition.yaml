@@ -1,0 +1,15 @@
+$kind: collection
+description: ""
+variables:
+  baseUrl: http://localhost:8080
+  schedulerUrl: http://localhost:8081
+  keycloakUrl: http://localhost:8180
+  adminToken: ""
+  userToken: ""
+  bookId: ""
+auth:
+  - id: 73350245-9a05-41be-a144-30a45153c262
+    type: bearer
+    name: bearer auth
+    credentials:
+      token: "{{adminToken}}"

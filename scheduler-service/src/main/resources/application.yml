@@ -4,6 +4,20 @@ server:
 spring:
   application:
     name: scheduler-service
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:library}
+    password: ${RABBITMQ_PASSWORD:library}
+    listener:
+      simple:
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 5
+          initial-interval: 1s
+          multiplier: 2
+          max-interval: 10s
   datasource:
     url: jdbc:postgresql://localhost:5432/library
     username: library
@@ -29,3 +43,14 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: http://localhost:8180/realms/library
+
+---
+spring:
+  config:
+    activate:
+      on-profile: docker
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: http://keycloak:8080/realms/library/protocol/openid-connect/certs

@@ -1,0 +1,9 @@
+$kind: http-request
+name: 07 DELETE book -> 204
+url: "{{baseUrl}}/api/books/{{bookId}}"
+method: DELETE
+scripts:
+  - type: afterResponse
+    code: pm.test('204', () => pm.response.to.have.status(204));
+    language: text/javascript
+order: 7000

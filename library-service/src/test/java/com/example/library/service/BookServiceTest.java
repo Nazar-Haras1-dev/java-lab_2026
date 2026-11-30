@@ -3,18 +3,24 @@ package com.example.library.service;
 import com.example.library.async.EmailSender;
 import com.example.library.dto.BookDto;
 import com.example.library.entity.Book;
+import com.example.library.event.BookEvent;
+import com.example.library.event.BookEventType;
 import com.example.library.exception.DuplicateResourceException;
 import com.example.library.exception.ResourceNotFoundException;
 import com.example.library.mapper.BookMapper;
 import com.example.library.repository.BookRepository;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskRejectedException;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -38,8 +45,15 @@ class BookServiceTest {
     private BookMapper mapper;
     @Mock
     private EmailSender emailSender;
-    @InjectMocks
+    @Mock
+    private ApplicationEventPublisher events;
     private BookService service;
+
+    @BeforeEach
+    void setUp() {
+        Clock clock = Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC);
+        service = new BookService(repository, mapper, emailSender, events, clock);
+    }
 
     private static Book book(Long id, String isbn) {
         Book b = new Book();
@@ -303,5 +317,75 @@ class BookServiceTest {
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("Book with id 99 not found");
         verify(repository, never()).delete(any(Book.class));
+    }
+
+    private BookEvent publishedEvent() {
+        ArgumentCaptor<BookEvent> captor = ArgumentCaptor.forClass(BookEvent.class);
+        verify(events, times(1)).publishEvent(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void create_newIsbn_publishesSingleCreatedEvent() {
+        BookDto input = dto(null, "111");
+        Book entity = book(null, "111");
+        Book saved = book(10L, "111");
+        when(mapper.toEntity(input)).thenReturn(entity);
+        when(repository.save(entity)).thenReturn(saved);
+        when(mapper.toDto(saved)).thenReturn(dto(10L, "111"));
+
+        service.create(input);
+
+        BookEvent event = publishedEvent();
+        assertThat(event.eventId()).isNotNull();
+        assertThat(event.type()).isEqualTo(BookEventType.BOOK_CREATED);
+        assertThat(event.bookId()).isEqualTo(10L);
+        assertThat(event.isbn()).isEqualTo("111");
+        assertThat(event.occurredAt()).isEqualTo(Instant.parse("2026-11-30T10:00:00Z"));
+    }
+
+    @Test
+    void update_existingBook_publishesSingleUpdatedEvent() {
+        Book existing = book(1L, "111");
+        when(repository.findById(1L)).thenReturn(Optional.of(existing));
+        when(repository.save(existing)).thenReturn(existing);
+        when(mapper.toDto(existing)).thenReturn(dto(1L, "999"));
+
+        service.update(1L, dto(null, "999"));
+
+        BookEvent event = publishedEvent();
+        assertThat(event.type()).isEqualTo(BookEventType.BOOK_UPDATED);
+        assertThat(event.isbn()).isEqualTo("999");
+    }
+
+    @Test
+    void delete_existingId_publishesSingleDeletedEvent() {
+        when(repository.findById(1L)).thenReturn(Optional.of(book(1L, "111")));
+
+        service.delete(1L);
+
+        BookEvent event = publishedEvent();
+        assertThat(event.type()).isEqualTo(BookEventType.BOOK_DELETED);
+        assertThat(event.bookId()).isEqualTo(1L);
+    }
+
+    @Test
+    void create_duplicateIsbn_publishesNothing() {
+        when(repository.existsByIsbn("111")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.create(dto(null, "111")))
+                .isInstanceOf(DuplicateResourceException.class);
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    void delete_missingId_publishesNothing() {
+        when(repository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.delete(99L))
+                .isInstanceOf(ResourceNotFoundException.class);
+
+        verifyNoInteractions(events);
     }
 }

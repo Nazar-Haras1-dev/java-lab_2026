@@ -1,0 +1,20 @@
+$kind: http-request
+name: 04 UPDATE book -> 200
+url: "{{baseUrl}}/api/books/{{bookId}}"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "title": "Refactoring, updated",
+      "author": "Martin Fowler",
+      "isbn": "9780201485677",
+      "publishedYear": 1999
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 4000
