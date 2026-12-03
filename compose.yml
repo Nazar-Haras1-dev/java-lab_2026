@@ -56,6 +56,9 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/library
       RABBITMQ_HOST: rabbitmq
+      SCHEDULER_HTTP_URL: http://scheduler-service:8081
+      SCHEDULER_GRPC_TARGET: scheduler-service:9090
+      CATALOG_CLIENT_ADAPTER: ${CATALOG_CLIENT_ADAPTER:-http}
     ports:
       - "8080:8080"
     depends_on:
@@ -74,8 +77,10 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/library
       RABBITMQ_HOST: rabbitmq
+      GRPC_SERVER_ENABLED: "true"
     ports:
       - "8081:8081"
+      - "9090:9090"
     depends_on:
       postgres:
         condition: service_healthy

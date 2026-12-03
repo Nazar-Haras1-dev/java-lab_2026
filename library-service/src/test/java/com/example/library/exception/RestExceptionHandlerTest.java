@@ -102,4 +102,21 @@ class RestExceptionHandlerTest {
         assertThat(result.getHeaders().getFirst("Retry-After")).isEqualTo("5");
         assertThat(result.getBody().getDetail()).isEqualTo("Server is busy, please try again later");
     }
+
+    @Test
+    void handleRemoteNotFound_remoteDataMissing_returns404WithMessage() {
+        ProblemDetail result = handler.handleRemoteNotFound(new RemoteDataNotFoundException("Not found: latest snapshot"));
+
+        assertThat(result.getStatus()).isEqualTo(404);
+        assertThat(result.getDetail()).isEqualTo("Not found: latest snapshot");
+    }
+
+    @Test
+    void handleRemoteUnavailable_remoteServiceDown_returns503() {
+        ProblemDetail result = handler.handleRemoteUnavailable(
+                new RemoteServiceUnavailableException("Catalog service unavailable", new RuntimeException("refused")));
+
+        assertThat(result.getStatus()).isEqualTo(503);
+        assertThat(result.getDetail()).isEqualTo("Catalog service unavailable");
+    }
 }

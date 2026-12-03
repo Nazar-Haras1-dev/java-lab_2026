@@ -4,6 +4,7 @@ import com.example.library.controller.AsyncDemoController;
 import com.example.library.controller.BookReportRestController;
 import com.example.library.controller.AdminRestController;
 import com.example.library.controller.BookRestController;
+import com.example.library.controller.CatalogInsightController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -19,7 +20,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.stream.Collectors;
 
 @RestControllerAdvice(assignableTypes = {BookRestController.class, AdminRestController.class, AopDemoController.class,
-        BookReportRestController.class, AsyncDemoController.class})
+        BookReportRestController.class, AsyncDemoController.class, CatalogInsightController.class})
 public class RestExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(RestExceptionHandler.class);
@@ -37,6 +38,17 @@ public class RestExceptionHandler {
     public ProblemDetail handleRateLimit(RateLimitExceededException ex) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage());
     }
+    @ExceptionHandler(RemoteDataNotFoundException.class)
+    public ProblemDetail handleRemoteNotFound(RemoteDataNotFoundException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(RemoteServiceUnavailableException.class)
+    public ProblemDetail handleRemoteUnavailable(RemoteServiceUnavailableException ex) {
+        log.warn("Remote catalog service unavailable: {}", ex.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleValidation(MethodArgumentNotValidException ex) {
         String details = ex.getBindingResult().getFieldErrors().stream()

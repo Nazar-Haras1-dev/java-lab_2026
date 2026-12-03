@@ -1,164 +1,163 @@
-# Lab 8: Message brokers (RabbitMQ, події між сервісами)
+# Lab 9: Interservice communication (HTTP та gRPC, один інтерфейс)
 
 ## 1. Мета і що зроблено
 
-Два сервіси взаємодіють через брокер повідомлень RabbitMQ. `library-service` після успішної зміни каталогу публікує подію, `scheduler-service` отримує її та зберігає запис у журналі подій. Прямих HTTP-викликів між сервісами немає.
+`library-service` (сервіс A) отримує дані, якими володіє `scheduler-service` (сервіс B): знімки каталогу та журнал подій книг. `scheduler-service` віддає ці дані двома способами: REST-ендпоінтом і gRPC-методом. `library-service` звертається до них через власні інтерфейси («порти»). Який адаптер працює, визначає властивість `catalog.remote.adapter`.
 
-| Модуль | Роль | Порт |
+| Модуль | Роль | Порти |
 |---|---|---|
-| `common` | спільні обʼєкти: `BookDto`, `@ValidIsbn`, `BookEvent`, `BookEventType` | - |
-| `library-service` | producer: публікує події про книги | 8080 |
-| `scheduler-service` | consumer: приймає події, зберігає їх і віддає через endpoint | 8081 |
-| `rabbitmq` | брокер повідомлень, панель керування | 5672, 15672 |
+| `common` | спільні обʼєкти: `BookDto`, `@ValidIsbn`, `BookEvent` | - |
+| `contracts` | один файл `catalog_lookup.proto`; Java-класи генеруються під час збірки | - |
+| `library-service` | сервіс A: клієнт HTTP і gRPC, порти, обробка помилок | 8080 |
+| `scheduler-service` | сервіс B: REST `/internal/catalog/**` і gRPC-сервер | 8081, 9090 |
 
-| Бізнес-дія | Подія | Routing key | Результат у `scheduler-service` |
-|---|---|---|---|
-| створення книги | `BOOK_CREATED` | `book.created` | запис у `book_event_log` |
-| оновлення книги | `BOOK_UPDATED` | `book.updated` | запис у `book_event_log` |
-| видалення книги | `BOOK_DELETED` | `book.deleted` | запис у `book_event_log` |
+| Бізнес-дія в сервісі A | Порт | Дані сервісу B |
+|---|---|---|
+| `GET /api/catalog/snapshots/latest` - останній знімок каталогу | `CatalogSnapshotLookup.latest` | таблиця `catalog_snapshots` |
+| `GET /api/catalog/snapshots/{date}` - знімок на дату | `CatalogSnapshotLookup.onDate` | таблиця `catalog_snapshots` |
+| `GET /api/books/{id}/activity` - кількість подій книги й остання подія | `BookActivityLookup.activityOf` | таблиця `book_event_log` |
 
 ## 2. Нові та змінені файли
 
 | Файл | Призначення | Що змінилось |
 |---|---|---|
-| `compose.yml` | Postgres, RabbitMQ, Keycloak, сервіси | перейменовано з `docker-compose.yml`, додано RabbitMQ та обидва сервіси (профіль `apps`) |
-| `common/.../event/BookEvent.java`, `BookEventType.java` | спільний DTO події | нові |
-| `library-service/.../messaging/RabbitConfig.java` | exchange, черги, JSON-конвертер | новий |
-| `library-service/.../messaging/BookEventPublisher.java` | відправка події після commit | новий |
-| `library-service/.../service/BookService.java` | бізнес-дії | публікує подію у `create`, `update`, `delete` |
-| `library-service/src/main/resources/application.yml` | конфігурація | додано `spring.rabbitmq`, профіль `docker` |
-| `scheduler-service/.../messaging/RabbitConfig.java` | та сама топологія на боці отримувача | новий |
-| `scheduler-service/.../messaging/BookEventListener.java` | отримання повідомлень | новий |
-| `scheduler-service/.../messaging/BookEventService.java` | ідемпотентне збереження | новий |
-| `scheduler-service/.../messaging/BookEventRecord.java`, `BookEventRecordRepository.java` | журнал подій | нові |
-| `scheduler-service/.../messaging/BookEventController.java` | `GET /api/admin/events` | новий |
-| `scheduler-service/.../changes/004-create-book-event-log-table.yaml` | таблиця `book_event_log` | новий, підключений у master changelog |
-| `scheduler-service/src/main/resources/application.yml` | конфігурація | додано `spring.rabbitmq`, повторні спроби, профіль `docker` |
-| `library-service/pom.xml` | залежності | `spring-boot-starter-amqp` |
-| `scheduler-service/pom.xml` | залежності | `spring-boot-starter-amqp`, `common` |
-| `postman/Library.lab8.postman_collection.json` | перевірка обміну подіями | новий |
+| `pom.xml` | кореневий POM | модуль `contracts`, версії `grpc.version` і `protobuf.version`, імпорт `grpc-bom` |
+| `contracts/pom.xml` | збірка контракту | генерація Java-класів плагіном `protobuf-maven-plugin` |
+| `contracts/src/main/proto/catalog_lookup.proto` | контракт | новий: сервіс `CatalogLookup`, 3 методи rpc |
+| `library-service/pom.xml`, `scheduler-service/pom.xml` | залежності | `contracts`, `grpc-netty-shaded`, `grpc-inprocess` (тести) |
+| `library-service/.../remote/*` | порти, види даних, конфігурація, вибір адаптера | нові |
+| `library-service/.../remote/http/*` | HTTP-адаптер на `@HttpExchange` | нові |
+| `library-service/.../remote/grpc/*` | gRPC-адаптер | нові |
+| `library-service/.../exception/RemoteDataNotFoundException.java`, `RemoteServiceUnavailableException.java` | власні винятки | нові |
+| `library-service/.../exception/RestExceptionHandler.java` | відповіді 404 і 503 | додано два обробники |
+| `library-service/.../service/CatalogInsightService.java` | бізнес-логіка поверх портів | новий |
+| `library-service/.../controller/CatalogInsightController.java` | три ендпоінти | новий |
+| `library-service/src/main/resources/application.yml` | конфігурація клієнта | блок `catalog.remote` |
+| `scheduler-service/.../lookup/*` | вибірка даних, REST `/internal/catalog/**` | нові |
+| `scheduler-service/.../grpc/*` | gRPC-сервер і його життєвий цикл | нові |
+| `scheduler-service/.../CatalogSnapshotRepository.java`, `messaging/BookEventRecordRepository.java` | нові запити | додано методи |
+| `scheduler-service/.../security/SecurityConfig.java` | доступ | `/internal/**` без токена |
+| `scheduler-service/src/main/resources/application.yml` | конфігурація сервера | блок `grpc.server` |
+| `compose.yml` | змінні оточення | адреси сервісу B, `GRPC_SERVER_ENABLED`, порт 9090 |
+| `postman/Library.lab9.postman_collection.json` | перевірка | новий |
 
 ## 3. Як працює код і за що відповідає (простими словами)
 
-1. Користувач створює, оновлює або видаляє книгу в `library-service`.
-2. `BookService` усередині транзакції створює `BookEvent` з унікальним `eventId`.
-3. `BookEventPublisher` чекає на commit. Якщо дія впала або транзакція відкотилась, нічого не відправляється.
-4. Після commit подія у форматі JSON потрапляє в exchange `library.events`.
-5. Exchange кладе її в довговічну чергу `scheduler.book-events` (шаблон `book.*`).
-6. Якщо `scheduler-service` вимкнений, повідомлення чекають у черзі. Черга та повідомлення зберігаються на диску.
-7. `BookEventListener` отримує подію, `BookEventService` зберігає її. Повтор із тим самим `eventId` ігнорується.
-8. Якщо обробка падає, виконується до 5 спроб, далі повідомлення переходить у чергу `scheduler.book-events.dlq`.
+1. Користувач викликає ендпоінт у `library-service`, наприклад `GET /api/books/7/activity`.
+2. `CatalogInsightController` передає запит у `CatalogInsightService`. Для активності книги сервіс спершу перевіряє, що книга є в локальній базі.
+3. Сервіс викликає порт (`BookActivityLookup`). Він не знає, HTTP це чи gRPC.
+4. Під час запуску за властивістю `catalog.remote.adapter` підключається один з двох адаптерів. Невідоме значення зупиняє запуск з помилкою.
+5. HTTP-адаптер викликає `GET /internal/catalog/...` у `scheduler-service` із заданими тайм-аутами підключення та читання.
+6. gRPC-адаптер викликає rpc з `deadline` на кожен виклик.
+7. `scheduler-service` бере дані з бази через `CatalogLookupService`. Обидва транспорти використовують один і той самий сервіс.
+8. Якщо даних немає, REST повертає 404, gRPC повертає `NOT_FOUND`. Адаптер перетворює це на `RemoteDataNotFoundException`.
+9. Недоступність (відмова підключення, тайм-аут, `deadline`, 5xx, будь-який статус крім `NOT_FOUND`) стає `RemoteServiceUnavailableException`.
+10. `RestExceptionHandler` перетворює ці винятки на відповіді 404 і 503. Решта коду бачить лише власні винятки.
 
 ## 4. Детальний опис кожного класу й методу
 
-- **`BookEvent`**: `eventId`, `type`, `bookId`, `title`, `isbn`, `occurredAt`.
-- **`BookEventType`**: `BOOK_CREATED`, `BOOK_UPDATED`, `BOOK_DELETED`.
-- **`BookService.publishEvent`**: формує подію та передає її в `ApplicationEventPublisher`. Час береться з біна `Clock`.
-- **`BookEventPublisher.publish`**: `@TransactionalEventListener(AFTER_COMMIT)`; відправляє подію через `RabbitTemplate`. Якщо брокер недоступний, помилка пишеться в лог, а запит користувача не падає.
-- **`BookEventPublisher.routingKey`**: перетворює тип `BOOK_CREATED` на `book.created`.
-- **`RabbitConfig`** (в обох сервісах): `bookEventsExchange`, `bookEventsQueue`, `bookEventsBinding`, `deadLetterExchange`, `deadLetterQueue`, `deadLetterBinding`, `messageConverter`. Топологію оголошують обидва сервіси, тому черга існує, навіть якщо отримувач ще не запускався.
-- **`BookEventListener.onBookEvent`**: слухає чергу та викликає сервіс.
-- **`BookEventService.register`**: перевіряє `eventId` і `type`; повертає `false` для вже обробленої події, інакше зберігає запис і повертає `true`.
-- **`BookEventService.findAll`**: записи від найновішого.
-- **`BookEventRecord`**: сутність таблиці `book_event_log`; колонка `event_id` унікальна.
-- **`BookEventController.events`**: `GET /api/admin/events`, доступ лише для ADMIN.
+**Контракт**
+- **`catalog_lookup.proto`**: сервіс `CatalogLookup` з методами `GetLatestSnapshot`, `GetSnapshotByDate`, `GetBookActivity` і повідомленнями запитів та відповідей. Дати передаються текстом ISO.
+
+**library-service**
+- **`CatalogSnapshotLookup`**, **`BookActivityLookup`**: порти. Їх використовують сервіс і контролер, а не клієнти.
+- **`CatalogSnapshotView`**, **`BookActivityView`**: власні види даних. Імена полів збігаються з JSON сервісу B.
+- **`CatalogHttpApi`**: декларативний HTTP-клієнт (`@HttpExchange`, `@GetExchange`).
+- **`HttpAdapterConfiguration.catalogHttpApi`**: створює `RestClient` із `SimpleClientHttpRequestFactory`; тайм-аути підключення та читання беруться з конфігурації. Активна, якщо `catalog.remote.adapter=http` (значення за замовчуванням).
+- **`HttpCatalogSnapshotLookup`**, **`HttpBookActivityLookup`**: HTTP-адаптери портів.
+- **`HttpErrorTranslator.translate`**: 404 перетворює на `RemoteDataNotFoundException`, будь-яку іншу помилку клієнта на `RemoteServiceUnavailableException`.
+- **`GrpcAdapterConfiguration`**: створює `ManagedChannel` за адресою з конфігурації та blocking stub. Активна, якщо `catalog.remote.adapter=grpc`. Канал закривається разом із застосунком.
+- **`GrpcCatalogSnapshotLookup`**, **`GrpcBookActivityLookup`**: gRPC-адаптери портів; кожен виклик іде через `withDeadlineAfter`.
+- **`GrpcErrorTranslator.translate`**: `NOT_FOUND` перетворює на `RemoteDataNotFoundException`, решту кодів на `RemoteServiceUnavailableException`.
+- **`ClientAdapter.from`**: розбирає значення властивості; невідоме значення викликає `IllegalStateException`.
+- **`RemoteCatalogProperties`**: прив'язка властивостей `catalog.remote.*`; без значення адаптер дорівнює `http`.
+- **`RemoteCatalogConfig.selectedClientAdapter`**: перевіряє значення під час запуску, тому помилка зупиняє застосунок.
+- **`CatalogInsightService`**: `latestSnapshot`, `snapshotOn`, `bookActivity` (перед запитом перевіряє існування книги через `BookService`).
+- **`CatalogInsightController`**: три ендпоінти з таблиці розділу 1.
+- **`RestExceptionHandler.handleRemoteNotFound`** і **`handleRemoteUnavailable`**: відповіді 404 і 503.
+
+**scheduler-service**
+- **`CatalogLookupService`**: `latestSnapshot`, `snapshotOn`, `activityOf`; повертають `Optional`.
+- **`InternalCatalogController`**: REST `/internal/catalog/snapshots/latest`, `/snapshots/{date}`, `/books/{bookId}/activity`; порожній результат дає 404.
+- **`CatalogLookupGrpcService`**: реалізація rpc; порожній результат дає `Status.NOT_FOUND`, некоректна дата дає `INVALID_ARGUMENT`.
+- **`GrpcServerLifecycle`**: `SmartLifecycle`; сервер стартує й зупиняється разом із застосунком.
+- **`GrpcServerConfiguration`**: створюється лише за `grpc.server.enabled=true`; порт з `grpc.server.port`.
 
 ## 5. Тести
 
-Усього 197 тестів: `common` 9, `library-service` 129, `scheduler-service` 59. Нових 24.
+Нових тестів: 80 (`library-service` 50, `scheduler-service` 30).
 
-### BookServiceTest (додано 5 тестів)
+### library-service
 
-| Тест | Що перевіряє |
-|---|---|
-| `create_newIsbn_publishesSingleCreatedEvent` | одна подія `BOOK_CREATED` з даними книги |
-| `update_existingBook_publishesSingleUpdatedEvent` | одна подія `BOOK_UPDATED` |
-| `delete_existingId_publishesSingleDeletedEvent` | одна подія `BOOK_DELETED` |
-| `create_duplicateIsbn_publishesNothing` | помилка створення: подій немає |
-| `delete_missingId_publishesNothing` | помилка видалення: подій немає |
-
-### BookEventPublisherTest
-
-| Тест | Що перевіряє |
-|---|---|
-| `publish_transactionCommitted_sendsEventOnlyAfterCommit` | до commit відправки немає, після commit одна |
-| `publish_transactionRolledBack_sendsNothing` | rollback: нічого не відправлено |
-| `publish_actionThrows_sendsNothing` | виняток у дії: нічого не відправлено |
-| `publish_brokerUnavailable_doesNotFailCommittedAction` | недоступний брокер не ламає дію |
-
-### RabbitConfigTest (в обох сервісах, по 2 тести)
-
-| Тест | Що перевіряє |
-|---|---|
-| `bookEventsQueue_declaration_isDurableWithDeadLetterExchange` | довговічні черга й exchange, налаштована DLQ |
-| `messageConverter_bookEvent_survivesRoundTripAsPersistentMessage` | JSON туди й назад без втрат, повідомлення persistent |
-
-### BookEventServiceTest
-
-| Тест | Що перевіряє |
-|---|---|
-| `register_newEvent_savesRecord` | нова подія зберігається |
-| `register_sameEventTwice_keepsSingleRecord` | повторна подія не змінює результат |
-| `register_twoDifferentEvents_savesBoth` | дві різні події зберігаються обидві |
-| `register_missingEventId_throwsAndSavesNothing` | некоректна подія відхиляється |
-
-### BookEventListenerTest
-
-| Тест | Що перевіряє |
-|---|---|
-| `onBookEvent_messageReceived_delegatesToService` | слухач передає подію в сервіс |
-
-### BrokerAddressTest (в обох сервісах, по 3 тести)
-
-| Тест | Що перевіряє |
-|---|---|
-| `rabbitHost_noVariable_defaultsToLocalhost` | без змінної середовища адреса `localhost` |
-| `rabbitHost_variableSet_usesVariable` | адреса береться з `RABBITMQ_HOST` |
-| `compose_serviceEnvironment_pointsToBrokerServiceName` | у `compose.yml` адреса дорівнює імені сервісу `rabbitmq` |
-
-## 6. Відповідність Acceptance Criteria
-
-| Сценарій | Як виконано | Де видно |
+| Клас | Тестів | Що перевіряє |
 |---|---|---|
-| 1. Одна дія, одна подія, видимий результат | `BookService`, `BookEventPublisher`, `BookEventListener` | `BookServiceTest`; `GET /api/admin/events` |
-| 2. Помилка або rollback без події, публікація після commit | `@TransactionalEventListener(AFTER_COMMIT)` | `BookEventPublisherTest`, тести `publishesNothing` |
-| 3. Без HTTP між сервісами та без залежності від класів producer | обмін лише через RabbitMQ, спільний тільки DTO в `common` | `mvn dependency:tree -pl scheduler-service` |
-| 4. Consumer зупинений, події не губляться | довговічна черга, persistent повідомлення, том `rabbitmqdata` | `RabbitConfigTest`; ручна перевірка з розділу 7 |
-| 5. Повторна подія не змінює результат | перевірка `eventId` та унікальна колонка | `BookEventServiceTest` |
-| 6. Адреса брокера зі змінної середовища | `${RABBITMQ_HOST:localhost}`, у `compose.yml` `rabbitmq` | `BrokerAddressTest` |
+| `ClientAdapterTest` | 5 | розбір значення, невідоме значення, значення за замовчуванням |
+| `RemoteCatalogConfigTest` | 4 | вибір HTTP або gRPC для обох портів, збій запуску з невідомим значенням |
+| `HttpCatalogLookupTest` | 10 | відповіді 200, 404, 500, 503, 403; відмова підключення; тайм-аут читання |
+| `GrpcCatalogLookupTest` | 10 | відповіді, `NOT_FOUND`, `INTERNAL`, `UNAVAILABLE`, `INVALID_ARGUMENT`, `deadline`, відмова підключення |
+| `ExceptionBoundaryTest` | 1 | поза пакетами адаптерів немає `RestClientException`, `StatusRuntimeException`, `io.grpc` |
+| `CatalogInsightServiceTest` | 4 | делегування портам; невідома книга не викликає порт |
+| `CatalogInsightControllerTest` | 7 | коди 200, 400, 404, 503 |
+| `RemoteConfigDefaultsTest` | 7 | значення за замовчуванням, змінні оточення, `compose.yml`, явні тайм-аути |
+| `RestExceptionHandlerTest` | 2 нові | 404 і 503 для власних винятків |
+
+### scheduler-service
+
+| Клас | Тестів | Що перевіряє |
+|---|---|---|
+| `CatalogLookupServiceTest` | 6 | знімки й активність книги, порожні результати |
+| `InternalCatalogControllerTest` | 7 | коди 200, 400, 404 і тіло відповіді |
+| `CatalogLookupGrpcServiceTest` | 7 | відповіді rpc, `NOT_FOUND`, `INVALID_ARGUMENT` |
+| `GrpcServerLifecycleTest` | 3 | запуск і зупинка сервера |
+| `GrpcServerConfigurationTest` | 4 | сервер вимкнений за замовчуванням; стартує й зупиняється разом із контекстом |
+| `GrpcServerDefaultsTest` | 3 | `grpc.server.enabled=false`, порт 9090, змінна `GRPC_SERVER_ENABLED` |
+
+## 6. Відповідність вимогам
+
+| Вимога | Як виконано | Де видно |
+|---|---|---|
+| 1. Декларативний HTTP-клієнт | `CatalogHttpApi` на `@HttpExchange` | `HttpCatalogLookupTest` |
+| 2. 2-3 порти | `CatalogSnapshotLookup`, `BookActivityLookup` | `CatalogInsightServiceTest` |
+| 3. Один `.proto` у модулі контрактів, класи не в репозиторії | `contracts`, генерація в `target/` | `mvn clean verify` |
+| 4. gRPC-сервер: життєвий цикл, вимкнений за замовчуванням, `NOT_FOUND` | `GrpcServerLifecycle`, `grpc.server.enabled` | `GrpcServerLifecycleTest`, `GrpcServerConfigurationTest`, `CatalogLookupGrpcServiceTest` |
+| 5. gRPC-клієнт як другий адаптер, канал з конфігурації, `deadline` | `GrpcAdapterConfiguration`, `withDeadlineAfter` | `GrpcCatalogLookupTest` |
+| 6. Вибір адаптера властивістю, невідоме значення зупиняє запуск | `ClientAdapter`, `RemoteCatalogConfig` | `RemoteCatalogConfigTest` |
+| 7. Адреси з властивостей зі змінними оточення | `SCHEDULER_HTTP_URL`, `SCHEDULER_GRPC_TARGET` | `RemoteConfigDefaultsTest` |
+| 8. Явні тайм-аути та `deadline` | `catalog.remote.http.*-timeout`, `catalog.remote.grpc.deadline` | `HttpCatalogLookupTest`, `GrpcCatalogLookupTest` |
+| 9. Єдина обробка помилок, 404 і 503 | `*ErrorTranslator`, `RestExceptionHandler` | `ExceptionBoundaryTest`, `CatalogInsightControllerTest` |
 
 ## 7. Запуск і перевірка
 
 ```
 mvn clean verify
-mvn dependency:tree -pl scheduler-service
-docker compose up -d
-java -jar library-service/target/library-service.jar
-java -jar scheduler-service/target/scheduler-service.jar
 ```
 
-Запуск усього в Docker:
+У IntelliJ після першого відкриття: Maven, **Reload All Maven Projects**, потім **Generate Sources and Update Folders**, щоб підтягнулись згенеровані класи з `contracts/target`.
+
+Запуск у IDE: Postgres, Keycloak, потім `SchedulerApplication` і `LibraryApplication`. Для gRPC-режиму:
+
+| Сервіс | Змінна оточення |
+|---|---|
+| `SchedulerApplication` | `GRPC_SERVER_ENABLED=true` |
+| `LibraryApplication` | `CATALOG_CLIENT_ADAPTER=grpc` |
+
+Запуск у Docker:
 ```
 mvn clean package
 docker compose --profile apps up -d --build
 ```
 
-Перевірка вимкненого отримувача:
+Ручна перевірка (Postman `Library.lab9.postman_collection.json`):
 
-1. Зупинити `scheduler-service`.
-2. Двічі створити книгу з різними ISBN.
-3. У `http://localhost:15672` (library / library) черга `scheduler.book-events` показує 2 повідомлення.
-4. Запустити `scheduler-service`.
-5. `GET http://localhost:8081/api/admin/events` показує обидві події.
-
-Postman: `Library.lab8.postman_collection.json` (8 запитів).
-
-Результат `mvn clean verify`: тестів 197 (`common` 9, `library-service` 129, `scheduler-service` 59), Failures 0, Errors 0, BUILD SUCCESS. Збірка потребує JDK 17 або 21: з Java 26 тести з Mockito не проходять.
+1. Режим `http` (за замовчуванням): запити 01-08 мають пройти успішно (між запитами 1 с, бо події доходять асинхронно).
+2. Перезапустити обидва сервіси в режимі gRPC і повторити запити 01-08: відповіді ті самі.
+3. Зупинити `scheduler-service`, виконати запит 09: відповідь 503.
+4. Запустити `LibraryApplication` з `CATALOG_CLIENT_ADAPTER=ftp`: застосунок завершується з помилкою `Unknown value 'ftp'`.
 
 ## 8. Обмеження та примітки
 
-- Якщо недоступний сам брокер у момент публікації, подія не відправляється і лише логується. Повну гарантію дав би шаблон transactional outbox.
-- Обидва сервіси ділять одну БД `library`.
-- `RabbitConfig` продубльовано в сервісах, щоб `common` містив лише спільні обʼєкти.
-- У профілі `docker` адреси Keycloak задано окремо; вихід з UI через Keycloak у цьому профілі не налаштований.
-- Перед `docker compose --profile apps up` потрібно зібрати jar-файли.
+- `/internal/**` у `scheduler-service` відкритий без токена (gRPC теж без автентифікації). Це внутрішні адреси, які не слід публікувати назовні.
+- gRPC працює без TLS (`usePlaintext`).
+- Повторних спроб і circuit breaker немає: виклик завершується помилкою після тайм-ауту, і клієнт отримує 503.
+- Кількість подій книги береться з журналу, який наповнює RabbitMQ (лаба 8); подія доходить із невеликою затримкою.
+- Генерація gRPC-класів потребує завантаження `protoc` з Maven Central під час першої збірки.

@@ -7,12 +7,17 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 
 public interface CatalogSnapshotRepository extends JpaRepository<CatalogSnapshot, Long> {
 
     boolean existsBySnapshotDate(LocalDate snapshotDate);
 
     List<CatalogSnapshot> findAllByOrderBySnapshotDateDesc();
+
+    Optional<CatalogSnapshot> findFirstByOrderBySnapshotDateDesc();
+
+    Optional<CatalogSnapshot> findBySnapshotDate(LocalDate snapshotDate);
 
     @Modifying
     @Query("delete from CatalogSnapshot s where s.snapshotDate < :cutoff")
