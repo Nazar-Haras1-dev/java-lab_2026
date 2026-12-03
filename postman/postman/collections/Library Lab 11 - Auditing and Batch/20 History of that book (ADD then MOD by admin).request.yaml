@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/api/admin/history/books/{{bookId}}"
+method: GET
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('200', () => pm.response.to.have.status(200));
+      const h = pm.response.json();
+      pm.test('two revisions', () => pm.expect(h.length).to.eql(2));
+      pm.test('author is admin', () => pm.expect(h[0].changedBy).to.eql('admin'));
+    language: text/javascript
+order: 20000

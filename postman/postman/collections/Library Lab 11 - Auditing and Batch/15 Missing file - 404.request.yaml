@@ -1,0 +1,18 @@
+$kind: http-request
+name: 15 Missing file -> 404
+url: "{{baseUrl}}/api/admin/imports/catalog"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "file": "no-such-file.csv",
+      "rerun": false
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('404', () => pm.response.to.have.status(404));
+    language: text/javascript
+order: 15000

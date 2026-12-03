@@ -1,0 +1,19 @@
+$kind: http-request
+url: "{{baseUrl}}/api/books/{{bookId}}"
+method: PUT
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "title": "Audited By Admin (edited)",
+      "author": "Someone",
+      "isbn": "{{isbn}}",
+      "publishedYear": 2021
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('200', () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 19000

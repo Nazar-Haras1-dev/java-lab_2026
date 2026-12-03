@@ -18,7 +18,7 @@ class IdempotencyConfigTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(IdempotencyConfig.class)
-            .withBean(JdbcTemplate.class, JdbcTemplate::new)
+            .withBean(JdbcTemplate.class, () -> org.mockito.Mockito.mock(JdbcTemplate.class))
             .withBean(Clock.class, Clock::systemUTC);
 
     @Test

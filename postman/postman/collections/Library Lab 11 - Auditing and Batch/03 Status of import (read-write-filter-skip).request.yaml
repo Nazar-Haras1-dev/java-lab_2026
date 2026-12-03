@@ -1,0 +1,12 @@
+$kind: http-request
+name: 03 Status of import (read/write/filter/skip)
+url: "{{baseUrl}}/api/admin/imports/{{execId}}"
+method: GET
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('200', () => pm.response.to.have.status(200));
+      const b = pm.response.json();
+      pm.test('counters present', () => pm.expect(b).to.have.keys('executionId','file','status','exitCode','read','write','filter','skip','commits','rollbacks','startedAt','finishedAt'));
+    language: text/javascript
+order: 3000

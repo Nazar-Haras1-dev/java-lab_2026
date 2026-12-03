@@ -18,6 +18,15 @@ spring:
     hibernate:
       ddl-auto: validate      # Hibernate лише ПЕРЕВІРЯЄ схему, створює її Liquibase
     open-in-view: false
+    properties:
+      org.hibernate.envers.audit_table_suffix: _aud
+      org.hibernate.envers.revision_field_name: rev
+      org.hibernate.envers.revision_type_field_name: revtype
+  batch:
+    job:
+      enabled: false
+    jdbc:
+      initialize-schema: never
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
   security:
@@ -38,6 +47,14 @@ spring:
           issuer-uri: http://localhost:8180/realms/library
 
 catalog:
+  import:
+    directory: ${CATALOG_IMPORT_DIR:${user.home}/library-import}
+    chunk-size: ${CATALOG_IMPORT_CHUNK_SIZE:100}
+    skip-limit: ${CATALOG_IMPORT_SKIP_LIMIT:20}
+    pool:
+      core-pool-size: ${CATALOG_IMPORT_POOL_CORE:1}
+      max-pool-size: ${CATALOG_IMPORT_POOL_MAX:2}
+      queue-capacity: ${CATALOG_IMPORT_POOL_QUEUE:5}
   remote:
     adapter: ${CATALOG_CLIENT_ADAPTER:http}
     http:

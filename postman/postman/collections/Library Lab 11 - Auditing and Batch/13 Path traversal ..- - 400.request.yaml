@@ -1,0 +1,18 @@
+$kind: http-request
+name: 13 Path traversal ../ -> 400
+url: "{{baseUrl}}/api/admin/imports/catalog"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {
+      "file": "../../etc/passwd.csv",
+      "rerun": false
+    }
+scripts:
+  - type: afterResponse
+    code: pm.test('400', () => pm.response.to.have.status(400));
+    language: text/javascript
+order: 13000

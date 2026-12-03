@@ -1,134 +1,151 @@
-# Lab 10: Resilience (Resilience4j, ключ ідемпотентності, ShedLock)
+# Lab 11: Аудит змін (Spring Data Auditing, Hibernate Envers) і пакетний імпорт (Spring Batch)
 
 ## 1. Мета і що зроблено
 
-Лаба захищає систему від трьох видів збоїв: недоступний або повільний сервіс B, повторений запит клієнта, два інстанси сервісу з одним розкладом.
+Лаба додає в `library-service` відстеження того, хто і коли змінив дані, повну історію версій і імпорт каталогу з CSV-файлу.
 
-| Частина | Де | Що робить |
-|---|---|---|
-| Resilience4j | `library-service`, пакет `remote.resilience` | обгортає три бізнес-дії з лаби 9 (`latest`, `onDate`, `activityOf`): повторні спроби, circuit breaker, fallback зі своїм винятком і відповіддю 503 |
-| Ключ ідемпотентності | `library-service`, пакет `idempotency` | `POST /api/books` приймає заголовок `Idempotency-Key`; повторний запит із тим самим ключем отримує збережену відповідь, книга не створюється вдруге |
-| ShedLock | `scheduler-service` | `@Scheduled` метод `CatalogReportTask` виконується лише на одному з двох інстансів; блокування зберігається в таблиці `shedlock` |
+| Частина | Що робить |
+|---|---|
+| Поля аудиту | три сутності (`Book`, `Category`, `Publisher`) мають `createdAt`, `createdBy`, `updatedAt`, `updatedBy`; заповнюються автоматично |
+| Автор зміни | береться з `SecurityContext`; якщо користувача немає, збереження зупиняється з явною помилкою |
+| Історія версій | Hibernate Envers пише кожну зміну в таблиці `*_aud` з номером версії, автором і часом |
+| Читання історії | `GET /api/admin/history/{books\|categories\|publishers}/{id}` (лише ADMIN) |
+| Імпорт | Spring Batch читає CSV шматками (chunk), перевіряє рядки, створює нові книги, оновлює змінені, пропускає незмінені |
+| Запуск імпорту | `POST /api/admin/imports/catalog` повертає 202 і номер запуску; `GET /api/admin/imports/{id}` показує лічильники |
+| Схема БД | таблиці аудиту, Envers і Spring Batch створює Liquibase; Hibernate лише перевіряє (`ddl-auto: validate`), Spring Batch схему сам не створює |
 
-| Бізнес-дія (з лаби 9) | Порт | Захист |
-|---|---|---|
-| `GET /api/catalog/snapshots/latest` | `CatalogSnapshotLookup.latest` | retry + circuit breaker |
-| `GET /api/catalog/snapshots/{date}` | `CatalogSnapshotLookup.onDate` | retry + circuit breaker |
-| `GET /api/books/{id}/activity` | `BookActivityLookup.activityOf` | retry + circuit breaker |
+Обрані сутності для аудиту: `Book`, нова `Category`, новий `Publisher`. Необов'язкове завдання з тригерами БД (завдання 14) не виконувалось.
 
 ## 2. Нові та змінені файли
 
 | Файл | Призначення | Що змінилось |
 |---|---|---|
-| `pom.xml` | кореневий POM | версії `resilience4j.version`, `shedlock.version`, керування залежностями |
-| `library-service/pom.xml` | залежності | `resilience4j-spring-boot3`, `spring-boot-starter-actuator` |
-| `scheduler-service/pom.xml` | залежності | `shedlock-spring`, `shedlock-provider-jdbc-template` |
-| `library-service/.../remote/resilience/ResilientCatalogSnapshotLookup.java` | декоратор порту `CatalogSnapshotLookup` | новий |
-| `library-service/.../remote/resilience/ResilientBookActivityLookup.java` | декоратор порту `BookActivityLookup` | новий |
-| `library-service/.../remote/resilience/ResilienceConfig.java` | реєструє декоратори як основні реалізації портів та логування подій | новий |
-| `library-service/.../remote/resilience/ResilienceLogging.java` | записи в лог для кожної повторної спроби та зміни стану вимикача | новий |
-| `library-service/.../exception/RemoteCircuitOpenException.java` | окремий виняток «вимикач розімкнений» | новий |
-| `library-service/.../exception/RestExceptionHandler.java` | відповідь 503 для `RemoteCircuitOpenException` | додано обробник |
-| `library-service/.../idempotency/*` | фільтр, сховище, налаштування | нові |
-| `library-service/src/main/resources/db/changelog/changes/002-create-idempotency-records-table.yaml` | таблиця `idempotency_records` | новий |
-| `library-service/src/main/resources/application.yml` | параметри стійкості та ідемпотентності | блоки `resilience4j` і `idempotency` |
-| `scheduler-service/.../ShedLockConfig.java` | `LockProvider` на основі JDBC, увімкнення планувальника | новий |
-| `scheduler-service/.../CatalogReportTask.java` | запланований метод під блокуванням | новий |
-| `scheduler-service/src/main/resources/db/changelog/changes/005-create-shedlock-table.yaml` | таблиця `shedlock` | новий |
-| `scheduler-service/src/main/resources/application.yml` | параметри завдання, ідентифікатор інстанса, DEBUG-логи ShedLock | блоки `scheduler`, `logging` |
-| `postman/Library.lab10.postman_collection.json` | ручна перевірка | новий |
-
-Контролери й сервіси (`CatalogInsightController`, `CatalogInsightService`, `BookRestController`) не змінювались і не знають про типи Resilience4j.
+| `library-service/pom.xml` | залежності | `hibernate-envers`, `spring-boot-starter-batch` |
+| `.../library/audit/AuditableEntity.java` | базовий клас із чотирма полями аудиту | новий |
+| `.../library/audit/CurrentAuditor.java` | поточний користувач із `SecurityContext` | новий |
+| `.../library/audit/AuditingConfig.java` | `@EnableJpaAuditing`, бін `AuditorAware` | новий |
+| `.../library/audit/AuditRevision.java`, `AuditRevisionListener.java` | власна сутність версії (таблиця `revinfo`) з автором | нові |
+| `.../library/audit/HistoryService.java`, `RevisionEntry.java`, `BookVersion.java`, `NamedVersion.java` | читання історії через `AuditReader` | нові |
+| `.../controller/HistoryController.java` | ендпоінти історії | новий |
+| `.../entity/Book.java` | успадковує `AuditableEntity`, `@Audited`, зв'язки з `Category` і `Publisher`, поле `copies` | змінений |
+| `.../entity/Category.java`, `Publisher.java` | нові сутності | нові |
+| `.../repository/CategoryRepository.java`, `PublisherRepository.java`, `BookRepository.java` | пошук за назвою та за ISBN | нові / доданий метод |
+| `.../mapper/BookMapper.java` | нові поля ігноруються при відображенні DTO | змінений |
+| `.../library/imports/*` | усе для пакетного імпорту (див. розділ 4) | нові |
+| `.../controller/CatalogImportController.java` | запуск і статус імпорту | новий |
+| `.../exception/*Import*Exception.java` | винятки імпорту (400, 404, 409) | нові |
+| `.../exception/RestExceptionHandler.java` | відповіді 400, 404, 409 для імпорту; нові контролери | змінений |
+| `db/changelog/changes/003..007-*.yaml` | таблиці `categories`, `publishers`, колонки аудиту в `books`, таблиці Envers, схема Spring Batch, `007` робить `START_TIME` кроку необов'язковою | нові |
+| `db/changelog/sql/spring-batch-schema-postgresql.sql` | схема Spring Batch для Postgres | новий |
+| `db/changelog/db.changelog-master.yaml` | підключення нових міграцій | змінений |
+| `application.yml` | властивості Envers, `spring.batch.*`, блок `catalog.import` | змінений |
+| `samples/import/*.csv` | чотири приклади файлів для імпорту | нові |
+| `postman/Library.lab11.postman_collection.json` | ручна перевірка | новий |
+| `labs/Lab_11_Auditing.pdf` | умова лаби | новий |
 
 ## 3. Як працює код і за що відповідає (простими словами)
 
-**Resilience4j**
+**Поля аудиту**
 
-1. `CatalogInsightService` викликає порт так само, як у лабі 9. Порт тепер реалізує декоратор, який позначений `@Primary`.
-2. Декоратор огортає адаптер (HTTP або gRPC) і має анотації `@Retry` та `@CircuitBreaker`.
-3. Retry повторює виклик лише для `RemoteServiceUnavailableException` (відмова підключення, тайм-аут, 5xx). `RemoteDataNotFoundException` і `RemoteCircuitOpenException` не повторюються.
-4. Circuit breaker рахує збої у ковзному вікні. Коли частка збоїв досягає порога, він розмикається, і наступні виклики відхиляються без звернення до сервісу B. Помилка «не знайдено» збоєм не вважається.
-5. Після періоду очікування вимикач переходить у напіввідкритий стан, пропускає кілька пробних викликів і замикається, якщо вони успішні.
-6. Коли виклик відхилено, fallback-метод кидає `RemoteCircuitOpenException`. `RestExceptionHandler` перетворює його на 503 з поясненням.
-7. Усі числа (кількість спроб, пауза, розмір вікна, поріг, час у розімкненому стані, кількість пробних викликів) лежать у `application.yml` і мають змінні оточення.
-8. Лог показує кожну повторну спробу (`Retry 'catalogRemote': attempt N of M failed ...`) і кожну зміну стану (`Circuit breaker 'catalogRemote' changed state: CLOSED -> OPEN`).
+1. Кожна з трьох сутностей успадковує `AuditableEntity`. Перед збереженням Spring Data сам ставить `createdAt`, `createdBy`, а при кожній зміні оновлює `updatedAt`, `updatedBy`.
+2. Ім'я автора Spring Data питає в бінa `AuditorAware`, який викликає `CurrentAuditor.require()`.
+3. `CurrentAuditor.require()` бере ім'я з `SecurityContext` (для JWT це `preferred_username`). Якщо автентифікації немає або вона анонімна, кидається `IllegalStateException` з поясненням, що код поза запитом має сам задати особу. Тому рядок без автора в таблиці не з'явиться.
 
-**Ключ ідемпотентності**
+**Історія (Envers)**
 
-1. `IdempotencyFilter` стоїть після Spring Security і обробляє лише `POST /api/books`.
-2. Без заголовка `Idempotency-Key` запит проходить як завжди.
-3. З заголовком фільтр шукає збережену відповідь для пари «користувач + ключ». Якщо вона є, повертає її з заголовком `Idempotency-Replayed: true`, а контролер не викликається.
-4. Якщо немає, фільтр резервує ключ у таблиці (унікальна пара `username`, `idempotency_key`) і виконує запит.
-5. Відповідь зі статусом нижче 500 зберігається разом зі статусом, `Content-Type`, `Location` і тілом. Відповідь 5xx не зберігається, резервування знімається, тож клієнт може повторити запит.
-6. Якщо такий самий ключ приходить, поки перший запит ще виконується, повертається 409. Резервування, яке «застрягло» довше за `idempotency.in-progress-timeout`, можна перехопити.
-7. Ключ прив'язаний до імені користувача з токена: однаковий ключ від двох користувачів дає два окремі запити.
+1. Класи з `@Audited` Envers відстежує сам: при кожному збереженні, зміні або видаленні в таблицю `*_aud` пишеться знімок рядка, а в `revinfo` пишеться версія з часом.
+2. Власна сутність версії `AuditRevision` додає колонку `changed_by`; її заповнює `AuditRevisionListener` тим самим `CurrentAuditor`.
+3. Поле `Book.copies` позначене `@NotAudited`: кількість примірників змінюється при кожній видачі й надходженні, це робочий лічильник, а не цінна історія. Інакше таблиця `books_aud` швидко роздулась би службовими змінами.
+4. Поля `createdAt`, `createdBy`, `updatedAt`, `updatedBy` у `*_aud` не копіюються: автор і час уже є у `revinfo`.
+5. `HistoryService` читає версії через `AuditReader`: повертає від найстарішої до найновішої, для кожної тип (`ADD`, `MOD`, `DEL`), час, автора і стан сутності.
 
-**ShedLock**
+**Імпорт CSV (Spring Batch)**
 
-1. `CatalogReportTask.report()` має `@Scheduled` і `@SchedulerLock(name = "catalogReport")`.
-2. Перед запуском ShedLock намагається записати блокування в таблицю `shedlock` (час береться з бази, `usingDbTime`).
-3. Інстанс, якому вдалось, виконує метод. Інший інстанс бачить активне блокування і пропускає запуск.
-4. `lockAtLeastFor` не дає другому інстансу виконати метод одразу після першого, `lockAtMostFor` знімає блокування, якщо інстанс впав.
+1. `POST /api/admin/imports/catalog` приймає `{"file": "...", "rerun": false}`. Ім'я файлу перевіряє `ImportFileResolver`.
+2. `CatalogImportService` запускає завдання асинхронно на власному пулі потоків і відразу повертає 202 з номером запуску.
+3. Крок працює шматками: reader читає рядок за рядком, processor перевіряє й вирішує, що робити, writer зберігає шматок однією транзакцією. Розмір шматка береться з `catalog.import.chunk-size`.
+4. Processor: перевіряє ISBN, назву, автора, рік, категорію, видавця, кількість примірників; шукає або створює категорію й видавця; якщо книги з таким ISBN немає, створює нову; якщо є й дані змінились, оновлює; якщо без змін, повертає `null`, і Spring Batch рахує рядок як відфільтрований.
+5. Погані рядки не зупиняють імпорт: вони пропускаються до ліміту `catalog.import.skip-limit`. Кожен пропуск пишеться в лог з номером рядка файлу й причиною. Якщо пропусків більше за ліміт, крок завершується статусом `FAILED`.
+6. Перед запуском завдання `CatalogImportJobListener` кладе в `SecurityContext` особу `batch:catalogImport`, після завершення очищає. Тому в аудиті змін від імпорту автор `batch:catalogImport`, а не людина, що натиснула запуск; людина зберігається у нетотожному параметрі `requestedBy`.
+7. Повторний запуск того самого файлу відхиляється з 409, бо параметр `file` визначає екземпляр завдання, а він уже завершений. Свідомий повтор: `"rerun": true` додає тотожний параметр `run.id`.
+8. `GET /api/admin/imports/{id}` показує статус та лічильники `read`, `write`, `filter`, `skip`, `commits`, `rollbacks`.
+
+**Захист імені файлу**
+
+`ImportFileResolver` відхиляє порожнє ім'я, ім'я з `/`, `\`, `..`, не `.csv`, а також файл, чия реальна адреса (після розкриття символічних посилань) лежить поза каталогом імпорту. Каталог задається `catalog.import.directory`.
+
+**Міграції**
+
+Усі таблиці створює Liquibase (`003`-`007`). Для існуючих рядків `books` колонки аудиту отримують значення за замовчуванням (`migration`, поточний час). Схема Spring Batch лежить у `.sql`-файлі й підключена changeSet-ом `006`; `spring.batch.jdbc.initialize-schema: never`.
 
 ## 4. Детальний опис кожного класу й методу
 
-**library-service: `remote.resilience`**
-- **`ResilientCatalogSnapshotLookup`**: реалізує `CatalogSnapshotLookup`. Методи `latest` та `onDate` мають `@Retry` і `@CircuitBreaker(name = "catalogRemote")` та делегують адаптеру. `latestRejected` і `onDateRejected` викликаються, коли вимикач розімкнений, і кидають `RemoteCircuitOpenException`.
-- **`ResilientBookActivityLookup`**: те саме для `BookActivityLookup.activityOf`; `activityRejected` кидає `RemoteCircuitOpenException`.
-- **`ResilienceConfig`**: бін `resilientCatalogSnapshotLookup` і `resilientBookActivityLookup` (`@Primary`, обгортають адаптери за іменами `catalogSnapshotLookup`, `bookActivityLookup`); бінни `RegistryEventConsumer` для логування.
-- **`ResilienceLogging`**: `retryLogger` пише `WARN` на кожну повторну спробу та на вичерпання спроб; `circuitBreakerLogger` пише `WARN` на кожну зміну стану та на кожен відхилений виклик.
+**Пакет `audit`**
+- **`AuditableEntity`**: `@MappedSuperclass` із `@EntityListeners(AuditingEntityListener.class)`; поля з `@CreatedDate`, `@CreatedBy`, `@LastModifiedDate`, `@LastModifiedBy`; колонки `created_*` мають `updatable = false`.
+- **`CurrentAuditor.require()`**: повертає ім'я автентифікованого користувача або кидає `IllegalStateException`.
+- **`AuditingConfig`**: вмикає аудит JPA; бін `auditorAware` повертає `Optional.of(CurrentAuditor.require())`.
+- **`AuditRevision`**: сутність `revinfo` (`id`, `revision_timestamp`, `changed_by`).
+- **`AuditRevisionListener.newRevision`**: записує автора версії.
+- **`HistoryService`**: `bookHistory`, `categoryHistory`, `publisherHistory` формують список `RevisionEntry`; для видалення стан порожній.
+- **`RevisionEntry<T>`**: `revision`, `type`, `changedAt`, `changedBy`, `state`.
 
-**library-service: `idempotency`**
-- **`IdempotencyFilter`**: `shouldNotFilter` пропускає все, окрім `POST` на налаштований шлях. `doFilterInternal` реалізує відтворення, резервування, збереження й скидання. `ContentCachingResponseWrapper` дозволяє прочитати статус і тіло відповіді після всіх обробників винятків.
-- **`IdempotencyStore`**: інтерфейс сховища: `findCompleted`, `tryClaim`, `complete`, `release`.
-- **`JdbcIdempotencyStore`**: SQL-реалізація. `tryClaim` вставляє рядок з `ON CONFLICT DO NOTHING`, а якщо рядок існує і `IN_PROGRESS` застарів, перехоплює його.
-- **`StoredResponse`**: статус, `Content-Type`, `Location`, тіло.
-- **`IdempotencyProperties`**: `idempotency.path` (за замовчуванням `/api/books`) і `idempotency.in-progress-timeout`.
-- **`IdempotencyConfig`**: створює сховище й фільтр.
+**Пакет `imports`**
+- **`CatalogRow`**: один рядок файлу разом із номером рядка.
+- **`CatalogRowReader.create`**: `FlatFileItemReader` з комами, пропуском заголовка й `LineMapper`, який дописує номер рядка.
+- **`CatalogRowProcessor.process`**: перевірка, виявлення дубліката ISBN всередині файлу, пошук або створення довідників, вирішення «нова / оновлена / без змін».
+- **`InvalidCatalogRowException`**: причина й номер рядка; такий виняток пропускається.
+- **`CatalogImportSkipListener`**: `onSkipInRead`, `onSkipInProcess`, `onSkipInWrite` пишуть `WARN` з номером рядка та причиною.
+- **`CatalogImportJobListener`**: `beforeJob` ставить особу `batch:catalogImport`, `afterJob` очищає.
+- **`CatalogImportJobConfig`**: завдання `catalogImport`, крок `catalogImportStep`, `JpaItemWriter`, відмовостійкість (`skip` для помилок читання, перевірки, цілісності даних), `@StepScope` для reader і processor.
+- **`CatalogImportExecutor`**: пул потоків для запусків.
+- **`CatalogImportService`**: `start` (параметри, `run.id` для повтору, переклад винятків Spring Batch у 409), `status` (підсумок лічильників; невідомий номер дає 404).
+- **`CatalogImportProperties`**: `catalog.import.*`.
+- **`ImportFileResolver.resolve`**: перевірка імені файлу.
 
-**scheduler-service**
-- **`ShedLockConfig`**: `@EnableScheduling`, `@EnableSchedulerLock`, бін `LockProvider` на `JdbcTemplateLockProvider` з часом бази даних.
-- **`CatalogReportTask`**: `report()` рахує книги через `BookCountProvider` і пише в лог ідентифікатор інстанса та кількість. Інтервал і тривалості блокування беруться з `scheduler.catalog-report.*`.
+**Контролери:** `CatalogImportController` (`POST /api/admin/imports/catalog` → 202 + `Location`; `GET /api/admin/imports/{executionId}`), `HistoryController` (три `GET`).
+
+Обидва під `/api/admin/**`, тому вимагають ролі ADMIN у наявному ланцюжку безпеки.
 
 ## 5. Тести
 
-Нових тестів: 50 (`library-service` 40, `scheduler-service` 10).
+Написано 72 тестові методи (частина параметризована й виконується кілька разів, тож лічильник у виводі Maven буде більшим).
 
-### library-service
-
-| Клас | Тестів | Що перевіряє |
+| Клас | Методів | Що перевіряє |
 |---|---|---|
-| `ResilientLookupTest` | 11 | повтор після тимчасових збоїв, вичерпання спроб, `NOT_FOUND` не повторюється, розмикання вимикача, відхилення без виклику сервісу, помилка «не знайдено» не розмикає вимикач, замикання після пробних викликів, логи спроб і змін стану |
-| `IdempotencyFilterTest` | 12 | перший запит, повтор з тим самим ключем, різні користувачі, різні ключі, без ключа, 5xx не зберігається, 4xx зберігається, виняток знімає резервування, запит у процесі дає 409, неавтентифікований запит, GET не чіпається |
-| `JdbcIdempotencyStoreTest` | 7 | SQL і параметри для резервування, перехоплення застарілого, збереження, видалення, пошук |
-| `IdempotencyConfigTest` | 4 | значення за замовчуванням, привʼязка властивостей, `application.yml`, changelog |
-| `ResilienceConfigDefaultsTest` | 4 | усі числові параметри в `application.yml` зі змінними оточення, винятки для retry і breaker |
-| `RestExceptionHandlerTest` | 1 новий | 503 для `RemoteCircuitOpenException` |
-| `CatalogInsightControllerTest` | 1 новий | 503 з поясненням при розімкненому вимикачі |
+| `CurrentAuditorTest` | 4 | користувач, відсутня, анонімна й неавтентифікована особа |
+| `AuditingConfigTest` | 3 | анотація `@EnableJpaAuditing`, `AuditorAware` для користувача та без нього |
+| `AuditRevisionListenerTest` | 2 | автор у версії, помилка без користувача |
+| `AuditMappingTest` | 5 | анотації полів аудиту, `@Audited` на трьох сутностях, `@NotAudited` на `copies` |
+| `ImportFileResolverTest` | 8 | коректний файл, `../`, роздільники, порожнє ім'я, не `.csv`, відсутній файл, каталог, символічне посилання назовні |
+| `CatalogRowReaderTest` | 5 | відображення колонок, номери рядків, помилка кількості колонок, нечисловий рік, лише заголовок |
+| `CatalogRowProcessorTest` | 14 | нова, оновлена, без змін, створення довідників, поганий ISBN, порожні поля, від'ємна кількість, дублікат у файлі |
+| `CatalogImportSkipListenerTest` | 3 | лог із номером рядка й причиною для читання, обробки, запису |
+| `CatalogImportJobListenerTest` | 2 | особа `batch:catalogImport` у завданні, очищення після нього |
+| `CatalogImportServiceTest` | 7 | параметри, `rerun`, 409 для завершеного й запущеного, traversal не запускає завдання, лічильники, 404 |
+| `CatalogImportControllerTest` | 7 | 202 + `Location`, `rerun`, 400, 409, статус, 404 |
+| `HistoryControllerTest` | 3 | відповіді історії книги, категорії, видавця |
+| `ImportConfigDefaultsTest` | 9 | значення в `application.yml`, підключення міграцій, таблиці Envers і Spring Batch |
 
-### scheduler-service
-
-| Клас | Тестів | Що перевіряє |
-|---|---|---|
-| `CatalogReportTaskTest` | 4 | запис у лог, анотації `@Scheduled` і `@SchedulerLock`, другий виклик під блокуванням пропускається, два контексти з одним сховищем виконують метод один раз |
-| `ShedLockConfigTest` | 6 | конфігурація, параметри з `application.yml`, таблиця `shedlock` |
+Усі тести без бази даних і без Docker. Результат `mvn clean verify` (кількість `Tests run`) треба підставити сюди після локальної збірки: у хмарному середовищі, де готувався код, залежності Maven були недоступні, тож збірка там не запускалась.
 
 ## 6. Відповідність вимогам
 
 | Вимога | Як виконано | Де видно |
 |---|---|---|
-| 1a. Декоратор порту, контролери без типів Resilience4j | `ResilientCatalogSnapshotLookup`, `ResilientBookActivityLookup` | `ResilientLookupTest`, `ExceptionBoundaryTest` |
-| 1b. Retry лише для тимчасових помилок | `retry-exceptions`, `ignore-exceptions` | `ResilientLookupTest`, `ResilienceConfigDefaultsTest` |
-| 1c. Circuit breaker, «не знайдено» не збій | `record-exceptions`, `ignore-exceptions` | `ResilientLookupTest` |
-| 1d. Fallback, окремий виняток, 503 з поясненням | `RemoteCircuitOpenException`, `RestExceptionHandler` | `ResilientLookupTest`, `CatalogInsightControllerTest` |
-| 1e. Параметри в YAML | блок `resilience4j` у `application.yml` | `ResilienceConfigDefaultsTest` |
-| 1f. Логи спроб і змін стану | `ResilienceLogging` | `ResilientLookupTest`, консоль |
-| 2a. `Idempotency-Key` на POST | `IdempotencyFilter` на `POST /api/books` | `IdempotencyFilterTest` |
-| 2b. Повтор отримує збережену відповідь, без дубліката | `IdempotencyStore` | `IdempotencyFilterTest`, Postman 02-04 |
-| 2c. Ключ прив'язаний до користувача, 5xx не зберігається, без заголовка як завжди | унікальна пара `username`, `idempotency_key` | `IdempotencyFilterTest` |
-| 3a. Один `@Scheduled` метод | `CatalogReportTask.report` | `CatalogReportTaskTest` |
-| 3b. ShedLock із блокуванням у БД | `ShedLockConfig`, таблиця `shedlock` | `CatalogReportTaskTest`, `ShedLockConfigTest` |
-| 3c. Два інстанси, виконує один | один `lockProvider` на одну БД | два запуски `SchedulerApplication` |
+| 1. Поля аудиту на трьох сутностях | `AuditableEntity` | `AuditMappingTest`, колонки в БД |
+| 2. Користувач із `SecurityContext` | `CurrentAuditor`, `AuditorAware` | `CurrentAuditorTest`, `AuditingConfigTest` |
+| 3. Немає користувача | явний `IllegalStateException` | `CurrentAuditorTest` |
+| 4. Історія версій, автор, час, `@NotAudited` з поясненням | Envers, `AuditRevision`, `copies` | `AuditMappingTest`, розділ 3 |
+| 5. ADMIN-ендпоінт історії | `HistoryController` | `HistoryControllerTest`, Postman 20-24 |
+| 6. Chunk-імпорт, розмір із конфігурації | `CatalogImportJobConfig`, `catalog.import.chunk-size` | `ImportConfigDefaultsTest` |
+| 7. Нові, оновлені, незмінені | `CatalogRowProcessor` | `CatalogRowProcessorTest`, Postman 02-08 |
+| 8. Skip з лімітом і логом | `skipLimit`, `CatalogImportSkipListener` | `CatalogImportSkipListenerTest`, Postman 09-12 |
+| 9. Власна особа імпорту | `CatalogImportJobListener` | `CatalogImportJobListenerTest`, історія в Postman 21 |
+| 10. 202 + номер, статус із лічильниками | `CatalogImportController` | `CatalogImportControllerTest`, Postman 02-03 |
+| 11. 409 на повторний файл, `rerun` | параметри `file`, `run.id` | `CatalogImportServiceTest`, Postman 04-05 |
+| 12. Захист від path traversal | `ImportFileResolver` | `ImportFileResolverTest`, Postman 13-14 |
+| 13. Схеми через Liquibase | `003`-`007`, `initialize-schema: never` | `ImportConfigDefaultsTest` |
+| 14. Тригери БД (необов'язкове) | не виконувалось | - |
 
 ## 7. Запуск і перевірка
 
@@ -136,20 +153,31 @@
 mvn clean verify
 ```
 
-Запуск у IDE: Postgres, Keycloak, RabbitMQ, потім `SchedulerApplication` і `LibraryApplication`.
+Підготовка: Postgres, Keycloak, RabbitMQ запущені. Створити каталог імпорту й скопіювати приклади:
 
-Ручна перевірка (Postman `Library.lab10.postman_collection.json`):
+```
+mkdir -p ~/library-import
+cp samples/import/*.csv ~/library-import/
+```
 
-1. Запити 01-09: створення книги з ключем, повтор з тим самим ключем (та сама відповідь, `Idempotency-Replayed: true`), у списку одна книга з таким ISBN, створення без ключа, знімок каталогу, 404 для невідомої дати.
-2. Зупинити `SchedulerApplication`. Запит 10 двічі: у логах `LibraryApplication` записи про повторні спроби, потім про перехід вимикача в `OPEN`. Одразу після цього запит 11: 503 із повідомленням `circuit breaker is open`.
-3. Через 10 секунд вимикач переходить у `HALF_OPEN`. Запустити `SchedulerApplication`, виконати запит 06: вимикач замикається, лог показує `HALF_OPEN -> CLOSED`.
-4. ShedLock: запустити `SchedulerApplication` двічі. Для другого інстанса додати змінні оточення `SERVER_PORT=8082`, `INSTANCE_ID=instance-b` (для першого можна `INSTANCE_ID=instance-a`). Лише один інстанс пише `CatalogReportTask executed by instance ...`, другий пише в DEBUG-лозі `Not executing 'catalogReport'. It's locked.`. Рядки блокувань видно в базі: `select * from shedlock;`.
+Запустити `SchedulerApplication` і `LibraryApplication`, імпортувати в Postman `postman/Library.lab11.postman_collection.json` і виконати запити по порядку. Після кожного запиту на імпорт зачекати секунду й виконати наступний запит статусу.
+
+Що очікувати:
+
+| Файл | Очікування |
+|---|---|
+| `catalog-books.csv` | 10 нових книг, `write` 10 |
+| той самий файл ще раз | 409; з `rerun: true` усі 10 відфільтровані, `write` 0 |
+| `catalog-books-v2.csv` | 4 книги змінені, 2 нові, 6 відфільтрованих |
+| `catalog-with-errors.csv` | 3 нові, 6 пропущених; у лозі номери рядків і причини |
+| `catalog-too-many-errors.csv` | 25 поганих рядків перевищують ліміт 20, статус `FAILED` |
+
+Налаштування через змінні оточення: `CATALOG_IMPORT_DIR`, `CATALOG_IMPORT_CHUNK_SIZE`, `CATALOG_IMPORT_SKIP_LIMIT`.
 
 ## 8. Обмеження та примітки
 
-- Повторні спроби й circuit breaker охоплюють лише виклики з `library-service` до `scheduler-service`.
-- Один вимикач `catalogRemote` на всі три дії: вони звертаються до одного сервісу.
-- Сховище ідемпотентності не очищається автоматично; старі записи треба видаляти окремо.
-- Ключ не перевіряє, чи збігається тіло повторного запиту з первинним: за тим самим ключем повертається збережена відповідь.
-- Лише `POST /api/books` підтримує `Idempotency-Key`; шлях задається властивістю `idempotency.path`.
-- Усі інстанси `scheduler-service` мають користуватись однією базою даних, інакше блокування не діє.
+- Очікування за прикладами файлів у розділі 7 розраховані за вмістом файлів і логікою processor; фактичні числа з вашого запуску мають збігатися, а скріншоти їх підтвердять.
+- Дублікат ISBN усередині одного файлу вважається помилкою другого рядка; перший рядок зберігається.
+- Книги, створені до міграції, мають автора `migration`, а в `books_aud` для них немає початкової версії: історія ведеться від першої зміни після міграції.
+- Статус запуску читається з таблиць Spring Batch, тож доступний і після перезапуску застосунку.
+- Імпорт використовує окремий пул потоків (1-2 потоки), це не заважає виконавцям `@Async` з лаби 5.

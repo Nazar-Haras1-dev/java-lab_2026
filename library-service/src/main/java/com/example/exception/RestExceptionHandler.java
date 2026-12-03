@@ -4,7 +4,9 @@ import com.example.library.controller.AsyncDemoController;
 import com.example.library.controller.BookReportRestController;
 import com.example.library.controller.AdminRestController;
 import com.example.library.controller.BookRestController;
+import com.example.library.controller.CatalogImportController;
 import com.example.library.controller.CatalogInsightController;
+import com.example.library.controller.HistoryController;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -20,7 +22,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.stream.Collectors;
 
 @RestControllerAdvice(assignableTypes = {BookRestController.class, AdminRestController.class, AopDemoController.class,
-        BookReportRestController.class, AsyncDemoController.class, CatalogInsightController.class})
+        BookReportRestController.class, AsyncDemoController.class, CatalogInsightController.class,
+        CatalogImportController.class, HistoryController.class})
 public class RestExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(RestExceptionHandler.class);
@@ -53,6 +56,21 @@ public class RestExceptionHandler {
     public ProblemDetail handleRemoteCircuitOpen(RemoteCircuitOpenException ex) {
         log.warn("Remote catalog call rejected by open circuit breaker: {}", ex.getMessage());
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidImportFileException.class)
+    public ProblemDetail handleInvalidImportFile(InvalidImportFileException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler({ImportFileNotFoundException.class, ImportExecutionNotFoundException.class})
+    public ProblemDetail handleImportNotFound(RuntimeException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
+    @ExceptionHandler(ImportConflictException.class)
+    public ProblemDetail handleImportConflict(ImportConflictException ex) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

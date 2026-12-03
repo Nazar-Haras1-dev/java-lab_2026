@@ -12,8 +12,14 @@ public interface BookMapper {
     BookDto toDto(Book book);
 
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "category", ignore = true)
+    @Mapping(target = "publisher", ignore = true)
+    @Mapping(target = "copies", ignore = true)
     Book toEntity(BookDto dto);
 
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "category", ignore = true)
+    @Mapping(target = "publisher", ignore = true)
+    @Mapping(target = "copies", ignore = true)
     void updateEntity(BookDto dto, @MappingTarget Book book);
 }

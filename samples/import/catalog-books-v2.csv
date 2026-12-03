@@ -1,0 +1,13 @@
+isbn,title,author,publishedYear,category,publisher,copies
+9787100000000,Clean Code,Robert Martin,2008,Programming,Prentice Hall,5
+9787100000017,Refactoring,Martin Fowler,1999,Programming,Addison-Wesley,3
+9787100000024,Domain-Driven Design,Eric Evans,2003,Architecture,Addison-Wesley,4
+9787100000031,Design Patterns,Erich Gamma,1994,Programming,Addison-Wesley,2
+9787100000048,The Pragmatic Programmer,Andrew Hunt,1999,Programming,Addison-Wesley,6
+9787100000055,Code Complete (2nd edition),Steve McConnell,2004,Programming,Microsoft Press,3
+9787100000062,Release It (2nd edition),Michael Nygard,2007,Architecture,Pragmatic Bookshelf,2
+9787100000079,Working Effectively with Legacy Code,Michael Feathers,2004,Programming,Prentice Hall,9
+9787100000086,Continuous Delivery,Jez Humble,2010,Operations,Addison-Wesley,4
+9787100000093,Site Reliability Engineering,Betsy Beyer,2016,DevOps,OReilly,5
+9787200000009,Accelerate,Nicole Forsgren,2018,DevOps,IT Revolution,3
+9787200000016,Team Topologies,Matthew Skelton,2019,Architecture,IT Revolution,2

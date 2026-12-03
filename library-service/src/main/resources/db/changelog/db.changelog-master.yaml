@@ -4,3 +4,14 @@ databaseChangeLog:
 
   - include:
       file: db/changelog/changes/002-create-idempotency-records-table.yaml
+
+  - include:
+      file: db/changelog/changes/003-create-categories-and-publishers.yaml
+  - include:
+      file: db/changelog/changes/004-add-audit-columns-to-books.yaml
+  - include:
+      file: db/changelog/changes/005-create-envers-tables.yaml
+  - include:
+      file: db/changelog/changes/006-create-spring-batch-tables.yaml
+  - include:
+      file: db/changelog/changes/007-fix-spring-batch-step-start-time.yaml

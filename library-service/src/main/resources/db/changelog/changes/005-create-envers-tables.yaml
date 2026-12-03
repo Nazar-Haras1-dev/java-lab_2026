@@ -1,0 +1,127 @@
+databaseChangeLog:
+  - changeSet:
+      id: 005-create-envers-tables
+      author: student
+      changes:
+        - createTable:
+            tableName: revinfo
+            columns:
+              - column:
+                  name: id
+                  type: INTEGER
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: revision_timestamp
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: changed_by
+                  type: VARCHAR(255)
+                  constraints:
+                    nullable: false
+        - createTable:
+            tableName: books_aud
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rev
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: revtype
+                  type: SMALLINT
+              - column:
+                  name: title
+                  type: VARCHAR(255)
+              - column:
+                  name: author
+                  type: VARCHAR(255)
+              - column:
+                  name: isbn
+                  type: VARCHAR(20)
+              - column:
+                  name: published_year
+                  type: INTEGER
+              - column:
+                  name: category_id
+                  type: BIGINT
+              - column:
+                  name: publisher_id
+                  type: BIGINT
+        - addPrimaryKey:
+            tableName: books_aud
+            columnNames: id, rev
+            constraintName: pk_books_aud
+        - addForeignKeyConstraint:
+            baseTableName: books_aud
+            baseColumnNames: rev
+            constraintName: fk_books_aud_rev
+            referencedTableName: revinfo
+            referencedColumnNames: id
+        - createTable:
+            tableName: categories_aud
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rev
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: revtype
+                  type: SMALLINT
+              - column:
+                  name: name
+                  type: VARCHAR(255)
+        - addPrimaryKey:
+            tableName: categories_aud
+            columnNames: id, rev
+            constraintName: pk_categories_aud
+        - addForeignKeyConstraint:
+            baseTableName: categories_aud
+            baseColumnNames: rev
+            constraintName: fk_categories_aud_rev
+            referencedTableName: revinfo
+            referencedColumnNames: id
+        - createTable:
+            tableName: publishers_aud
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: rev
+                  type: INTEGER
+                  constraints:
+                    nullable: false
+              - column:
+                  name: revtype
+                  type: SMALLINT
+              - column:
+                  name: name
+                  type: VARCHAR(255)
+        - addPrimaryKey:
+            tableName: publishers_aud
+            columnNames: id, rev
+            constraintName: pk_publishers_aud
+        - addForeignKeyConstraint:
+            baseTableName: publishers_aud
+            baseColumnNames: rev
+            constraintName: fk_publishers_aud_rev
+            referencedTableName: revinfo
+            referencedColumnNames: id

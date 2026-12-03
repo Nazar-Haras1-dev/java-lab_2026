@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 006-create-spring-batch-tables
+      author: student
+      changes:
+        - sqlFile:
+            path: db/changelog/sql/spring-batch-schema-postgresql.sql
+            relativeToChangelogFile: false
+            splitStatements: true
+            endDelimiter: ;
+            stripComments: true

@@ -1,0 +1,10 @@
+isbn,title,author,publishedYear,category,publisher,copies
+9787300000008,Good Book One,Author A,2010,Science,Acme,3
+9787300000015,Good Book Two,Author B,2011,Science,Acme,2
+1234567890123,Bad Isbn,Author C,2012,Science,Acme,1
+9787300000022,Bad Year,Author D,abcd,Science,Acme,1
+9787300000039,Too Few Columns
+9787300000046,No Category,Author E,2013,,Acme,1
+9787300000008,Duplicate Of First,Author A,2010,Science,Acme,3
+9787300000053,Negative Copies,Author F,2014,Science,Acme,-4
+9787300000060,Good Book Three,Author G,2015,Science,Acme,7

@@ -1,0 +1,9 @@
+databaseChangeLog:
+  - changeSet:
+      id: 007-fix-spring-batch-step-start-time
+      author: student
+      changes:
+        - dropNotNullConstraint:
+            tableName: BATCH_STEP_EXECUTION
+            columnName: START_TIME
+            columnDataType: TIMESTAMP

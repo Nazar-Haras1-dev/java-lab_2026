@@ -1,0 +1,16 @@
+$kind: collection
+description: ""
+variables:
+  baseUrl: http://localhost:8080
+  keycloakUrl: http://localhost:8180
+  adminToken: ""
+  execId: ""
+  bookId: ""
+  userToken: ""
+  isbn: ""
+auth:
+  - id: d275b3f8-1696-4f9e-a946-f67fc995ecbe
+    type: bearer
+    name: bearer auth
+    credentials:
+      token: "{{adminToken}}"
