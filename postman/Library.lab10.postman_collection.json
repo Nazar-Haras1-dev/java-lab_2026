@@ -1,0 +1,383 @@
+{
+  "info": {
+    "name": "Library Lab 10 - Resilience",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{adminToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "schedulerUrl",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "keycloakUrl",
+      "value": "http://localhost:8180"
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "bookId",
+      "value": ""
+    },
+    {
+      "key": "isbn",
+      "value": ""
+    },
+    {
+      "key": "idemKey",
+      "value": ""
+    },
+    {
+      "key": "firstLocation",
+      "value": ""
+    },
+    {
+      "key": "secondBookId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "01 Get ADMIN token",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.collectionVariables.set('adminToken', pm.response.json().access_token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [],
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            {
+              "key": "grant_type",
+              "value": "password"
+            },
+            {
+              "key": "client_id",
+              "value": "library-app"
+            },
+            {
+              "key": "client_secret",
+              "value": "library-secret"
+            },
+            {
+              "key": "username",
+              "value": "admin"
+            },
+            {
+              "key": "password",
+              "value": "admin"
+            }
+          ]
+        },
+        "url": "{{keycloakUrl}}/realms/library/protocol/openid-connect/token"
+      }
+    },
+    {
+      "name": "02 CREATE book with Idempotency-Key -> 201",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = '978' + Math.floor(Math.random() * 1e9).toString().padStart(9, '0');",
+              "let s = 0;",
+              "for (let i = 0; i < 12; i++) { s += Number(d[i]) * (i % 2 === 0 ? 1 : 3); }",
+              "pm.collectionVariables.set('isbn', d + ((10 - s % 10) % 10));",
+              "pm.collectionVariables.set('idemKey', 'key-' + Date.now());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.test('not a replay', () => pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false));",
+              "pm.collectionVariables.set('bookId', pm.response.json().id);",
+              "pm.collectionVariables.set('firstLocation', pm.response.headers.get('Location'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Domain-Driven Design\",\n  \"author\": \"Eric Evans\",\n  \"isbn\": \"{{isbn}}\",\n  \"publishedYear\": 2003\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/books"
+      }
+    },
+    {
+      "name": "03 REPEAT with the same key -> 201, same stored response",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.test('replayed header', () => pm.response.to.have.header('Idempotency-Replayed', 'true'));",
+              "pm.test('same id', () => pm.expect(String(pm.response.json().id)).to.eql(String(pm.collectionVariables.get('bookId'))));",
+              "pm.test('same Location', () => pm.expect(pm.response.headers.get('Location')).to.eql(pm.collectionVariables.get('firstLocation')));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idemKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Domain-Driven Design\",\n  \"author\": \"Eric Evans\",\n  \"isbn\": \"{{isbn}}\",\n  \"publishedYear\": 2003\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/books"
+      }
+    },
+    {
+      "name": "04 list books -> only one book with this ISBN",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "const isbn = pm.collectionVariables.get('isbn');",
+              "pm.test('exactly one book created', () => pm.expect(pm.response.json().filter(b => b.isbn === isbn).length).to.eql(1));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/books"
+      }
+    },
+    {
+      "name": "05 CREATE book without Idempotency-Key -> 201",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const d = '978' + Math.floor(Math.random() * 1e9).toString().padStart(9, '0');",
+              "let s = 0;",
+              "for (let i = 0; i < 12; i++) { s += Number(d[i]) * (i % 2 === 0 ? 1 : 3); }",
+              "pm.collectionVariables.set('isbn', d + ((10 - s % 10) % 10));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201', () => pm.response.to.have.status(201));",
+              "pm.test('not a replay', () => pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false));",
+              "pm.collectionVariables.set('secondBookId', pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Domain-Driven Design\",\n  \"author\": \"Eric Evans\",\n  \"isbn\": \"{{isbn}}\",\n  \"publishedYear\": 2003\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/books"
+      }
+    },
+    {
+      "name": "06 latest snapshot -> 200",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "pm.test('has bookCount', () => pm.expect(pm.response.json().bookCount).to.be.a('number'));",
+              "pm.collectionVariables.set('snapshotDate', pm.response.json().snapshotDate);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/catalog/snapshots/latest"
+      }
+    },
+    {
+      "name": "07 snapshot of 2000-01-01 -> 404 (not a failure for the breaker)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/catalog/snapshots/2000-01-01"
+      }
+    },
+    {
+      "name": "08 DELETE first book -> 204",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{baseUrl}}/api/books/{{bookId}}"
+      }
+    },
+    {
+      "name": "09 DELETE second book -> 204",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "DELETE",
+        "header": [],
+        "url": "{{baseUrl}}/api/books/{{secondBookId}}"
+      }
+    },
+    {
+      "name": "10 (stop scheduler-service first) latest snapshot -> 503",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('503', () => pm.response.to.have.status(503));",
+              "pm.test('has reason', () => pm.expect(pm.response.json().detail).to.be.a('string').and.not.empty);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/catalog/snapshots/latest"
+      }
+    },
+    {
+      "name": "11 (send 10 twice, then immediately) latest snapshot -> 503 circuit breaker is open",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('503', () => pm.response.to.have.status(503));",
+              "pm.test('rejected by open circuit', () => pm.expect(pm.response.json().detail).to.include('circuit breaker is open'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/api/catalog/snapshots/latest"
+      }
+    }
+  ]
+}

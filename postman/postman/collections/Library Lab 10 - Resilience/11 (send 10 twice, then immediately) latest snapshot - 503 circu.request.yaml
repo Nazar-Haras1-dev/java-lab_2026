@@ -1,0 +1,11 @@
+$kind: http-request
+name: 11 (send 10 twice, then immediately) latest snapshot -> 503 circuit breaker is open
+url: "{{baseUrl}}/api/catalog/snapshots/latest"
+method: GET
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('503', () => pm.response.to.have.status(503));
+      pm.test('rejected by open circuit', () => pm.expect(pm.response.json().detail).to.include('circuit breaker is open'));
+    language: text/javascript
+order: 11000

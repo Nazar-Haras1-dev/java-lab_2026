@@ -6,6 +6,17 @@ grpc:
     enabled: ${GRPC_SERVER_ENABLED:false}
     port: ${GRPC_SERVER_PORT:9090}
 
+scheduler:
+  instance-id: ${INSTANCE_ID:instance-${server.port}}
+  catalog-report:
+    interval: ${CATALOG_REPORT_INTERVAL:PT15S}
+    lock-at-most-for: ${CATALOG_REPORT_LOCK_AT_MOST_FOR:PT1M}
+    lock-at-least-for: ${CATALOG_REPORT_LOCK_AT_LEAST_FOR:PT10S}
+
+logging:
+  level:
+    net.javacrumbs.shedlock.core: DEBUG
+
 spring:
   application:
     name: scheduler-service

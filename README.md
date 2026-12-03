@@ -1,130 +1,134 @@
-# Lab 9: Interservice communication (HTTP та gRPC, один інтерфейс)
+# Lab 10: Resilience (Resilience4j, ключ ідемпотентності, ShedLock)
 
 ## 1. Мета і що зроблено
 
-`library-service` (сервіс A) отримує дані, якими володіє `scheduler-service` (сервіс B): знімки каталогу та журнал подій книг. `scheduler-service` віддає ці дані двома способами: REST-ендпоінтом і gRPC-методом. `library-service` звертається до них через власні інтерфейси («порти»). Який адаптер працює, визначає властивість `catalog.remote.adapter`.
+Лаба захищає систему від трьох видів збоїв: недоступний або повільний сервіс B, повторений запит клієнта, два інстанси сервісу з одним розкладом.
 
-| Модуль | Роль | Порти |
+| Частина | Де | Що робить |
 |---|---|---|
-| `common` | спільні обʼєкти: `BookDto`, `@ValidIsbn`, `BookEvent` | - |
-| `contracts` | один файл `catalog_lookup.proto`; Java-класи генеруються під час збірки | - |
-| `library-service` | сервіс A: клієнт HTTP і gRPC, порти, обробка помилок | 8080 |
-| `scheduler-service` | сервіс B: REST `/internal/catalog/**` і gRPC-сервер | 8081, 9090 |
+| Resilience4j | `library-service`, пакет `remote.resilience` | обгортає три бізнес-дії з лаби 9 (`latest`, `onDate`, `activityOf`): повторні спроби, circuit breaker, fallback зі своїм винятком і відповіддю 503 |
+| Ключ ідемпотентності | `library-service`, пакет `idempotency` | `POST /api/books` приймає заголовок `Idempotency-Key`; повторний запит із тим самим ключем отримує збережену відповідь, книга не створюється вдруге |
+| ShedLock | `scheduler-service` | `@Scheduled` метод `CatalogReportTask` виконується лише на одному з двох інстансів; блокування зберігається в таблиці `shedlock` |
 
-| Бізнес-дія в сервісі A | Порт | Дані сервісу B |
+| Бізнес-дія (з лаби 9) | Порт | Захист |
 |---|---|---|
-| `GET /api/catalog/snapshots/latest` - останній знімок каталогу | `CatalogSnapshotLookup.latest` | таблиця `catalog_snapshots` |
-| `GET /api/catalog/snapshots/{date}` - знімок на дату | `CatalogSnapshotLookup.onDate` | таблиця `catalog_snapshots` |
-| `GET /api/books/{id}/activity` - кількість подій книги й остання подія | `BookActivityLookup.activityOf` | таблиця `book_event_log` |
+| `GET /api/catalog/snapshots/latest` | `CatalogSnapshotLookup.latest` | retry + circuit breaker |
+| `GET /api/catalog/snapshots/{date}` | `CatalogSnapshotLookup.onDate` | retry + circuit breaker |
+| `GET /api/books/{id}/activity` | `BookActivityLookup.activityOf` | retry + circuit breaker |
 
 ## 2. Нові та змінені файли
 
 | Файл | Призначення | Що змінилось |
 |---|---|---|
-| `pom.xml` | кореневий POM | модуль `contracts`, версії `grpc.version` і `protobuf.version`, імпорт `grpc-bom` |
-| `contracts/pom.xml` | збірка контракту | генерація Java-класів плагіном `protobuf-maven-plugin` |
-| `contracts/src/main/proto/catalog_lookup.proto` | контракт | новий: сервіс `CatalogLookup`, 3 методи rpc |
-| `library-service/pom.xml`, `scheduler-service/pom.xml` | залежності | `contracts`, `grpc-netty-shaded`, `grpc-inprocess` (тести) |
-| `library-service/.../remote/*` | порти, види даних, конфігурація, вибір адаптера | нові |
-| `library-service/.../remote/http/*` | HTTP-адаптер на `@HttpExchange` | нові |
-| `library-service/.../remote/grpc/*` | gRPC-адаптер | нові |
-| `library-service/.../exception/RemoteDataNotFoundException.java`, `RemoteServiceUnavailableException.java` | власні винятки | нові |
-| `library-service/.../exception/RestExceptionHandler.java` | відповіді 404 і 503 | додано два обробники |
-| `library-service/.../service/CatalogInsightService.java` | бізнес-логіка поверх портів | новий |
-| `library-service/.../controller/CatalogInsightController.java` | три ендпоінти | новий |
-| `library-service/src/main/resources/application.yml` | конфігурація клієнта | блок `catalog.remote` |
-| `scheduler-service/.../lookup/*` | вибірка даних, REST `/internal/catalog/**` | нові |
-| `scheduler-service/.../grpc/*` | gRPC-сервер і його життєвий цикл | нові |
-| `scheduler-service/.../CatalogSnapshotRepository.java`, `messaging/BookEventRecordRepository.java` | нові запити | додано методи |
-| `scheduler-service/.../security/SecurityConfig.java` | доступ | `/internal/**` без токена |
-| `scheduler-service/src/main/resources/application.yml` | конфігурація сервера | блок `grpc.server` |
-| `compose.yml` | змінні оточення | адреси сервісу B, `GRPC_SERVER_ENABLED`, порт 9090 |
-| `postman/Library.lab9.postman_collection.json` | перевірка | новий |
+| `pom.xml` | кореневий POM | версії `resilience4j.version`, `shedlock.version`, керування залежностями |
+| `library-service/pom.xml` | залежності | `resilience4j-spring-boot3`, `spring-boot-starter-actuator` |
+| `scheduler-service/pom.xml` | залежності | `shedlock-spring`, `shedlock-provider-jdbc-template` |
+| `library-service/.../remote/resilience/ResilientCatalogSnapshotLookup.java` | декоратор порту `CatalogSnapshotLookup` | новий |
+| `library-service/.../remote/resilience/ResilientBookActivityLookup.java` | декоратор порту `BookActivityLookup` | новий |
+| `library-service/.../remote/resilience/ResilienceConfig.java` | реєструє декоратори як основні реалізації портів та логування подій | новий |
+| `library-service/.../remote/resilience/ResilienceLogging.java` | записи в лог для кожної повторної спроби та зміни стану вимикача | новий |
+| `library-service/.../exception/RemoteCircuitOpenException.java` | окремий виняток «вимикач розімкнений» | новий |
+| `library-service/.../exception/RestExceptionHandler.java` | відповідь 503 для `RemoteCircuitOpenException` | додано обробник |
+| `library-service/.../idempotency/*` | фільтр, сховище, налаштування | нові |
+| `library-service/src/main/resources/db/changelog/changes/002-create-idempotency-records-table.yaml` | таблиця `idempotency_records` | новий |
+| `library-service/src/main/resources/application.yml` | параметри стійкості та ідемпотентності | блоки `resilience4j` і `idempotency` |
+| `scheduler-service/.../ShedLockConfig.java` | `LockProvider` на основі JDBC, увімкнення планувальника | новий |
+| `scheduler-service/.../CatalogReportTask.java` | запланований метод під блокуванням | новий |
+| `scheduler-service/src/main/resources/db/changelog/changes/005-create-shedlock-table.yaml` | таблиця `shedlock` | новий |
+| `scheduler-service/src/main/resources/application.yml` | параметри завдання, ідентифікатор інстанса, DEBUG-логи ShedLock | блоки `scheduler`, `logging` |
+| `postman/Library.lab10.postman_collection.json` | ручна перевірка | новий |
+
+Контролери й сервіси (`CatalogInsightController`, `CatalogInsightService`, `BookRestController`) не змінювались і не знають про типи Resilience4j.
 
 ## 3. Як працює код і за що відповідає (простими словами)
 
-1. Користувач викликає ендпоінт у `library-service`, наприклад `GET /api/books/7/activity`.
-2. `CatalogInsightController` передає запит у `CatalogInsightService`. Для активності книги сервіс спершу перевіряє, що книга є в локальній базі.
-3. Сервіс викликає порт (`BookActivityLookup`). Він не знає, HTTP це чи gRPC.
-4. Під час запуску за властивістю `catalog.remote.adapter` підключається один з двох адаптерів. Невідоме значення зупиняє запуск з помилкою.
-5. HTTP-адаптер викликає `GET /internal/catalog/...` у `scheduler-service` із заданими тайм-аутами підключення та читання.
-6. gRPC-адаптер викликає rpc з `deadline` на кожен виклик.
-7. `scheduler-service` бере дані з бази через `CatalogLookupService`. Обидва транспорти використовують один і той самий сервіс.
-8. Якщо даних немає, REST повертає 404, gRPC повертає `NOT_FOUND`. Адаптер перетворює це на `RemoteDataNotFoundException`.
-9. Недоступність (відмова підключення, тайм-аут, `deadline`, 5xx, будь-який статус крім `NOT_FOUND`) стає `RemoteServiceUnavailableException`.
-10. `RestExceptionHandler` перетворює ці винятки на відповіді 404 і 503. Решта коду бачить лише власні винятки.
+**Resilience4j**
+
+1. `CatalogInsightService` викликає порт так само, як у лабі 9. Порт тепер реалізує декоратор, який позначений `@Primary`.
+2. Декоратор огортає адаптер (HTTP або gRPC) і має анотації `@Retry` та `@CircuitBreaker`.
+3. Retry повторює виклик лише для `RemoteServiceUnavailableException` (відмова підключення, тайм-аут, 5xx). `RemoteDataNotFoundException` і `RemoteCircuitOpenException` не повторюються.
+4. Circuit breaker рахує збої у ковзному вікні. Коли частка збоїв досягає порога, він розмикається, і наступні виклики відхиляються без звернення до сервісу B. Помилка «не знайдено» збоєм не вважається.
+5. Після періоду очікування вимикач переходить у напіввідкритий стан, пропускає кілька пробних викликів і замикається, якщо вони успішні.
+6. Коли виклик відхилено, fallback-метод кидає `RemoteCircuitOpenException`. `RestExceptionHandler` перетворює його на 503 з поясненням.
+7. Усі числа (кількість спроб, пауза, розмір вікна, поріг, час у розімкненому стані, кількість пробних викликів) лежать у `application.yml` і мають змінні оточення.
+8. Лог показує кожну повторну спробу (`Retry 'catalogRemote': attempt N of M failed ...`) і кожну зміну стану (`Circuit breaker 'catalogRemote' changed state: CLOSED -> OPEN`).
+
+**Ключ ідемпотентності**
+
+1. `IdempotencyFilter` стоїть після Spring Security і обробляє лише `POST /api/books`.
+2. Без заголовка `Idempotency-Key` запит проходить як завжди.
+3. З заголовком фільтр шукає збережену відповідь для пари «користувач + ключ». Якщо вона є, повертає її з заголовком `Idempotency-Replayed: true`, а контролер не викликається.
+4. Якщо немає, фільтр резервує ключ у таблиці (унікальна пара `username`, `idempotency_key`) і виконує запит.
+5. Відповідь зі статусом нижче 500 зберігається разом зі статусом, `Content-Type`, `Location` і тілом. Відповідь 5xx не зберігається, резервування знімається, тож клієнт може повторити запит.
+6. Якщо такий самий ключ приходить, поки перший запит ще виконується, повертається 409. Резервування, яке «застрягло» довше за `idempotency.in-progress-timeout`, можна перехопити.
+7. Ключ прив'язаний до імені користувача з токена: однаковий ключ від двох користувачів дає два окремі запити.
+
+**ShedLock**
+
+1. `CatalogReportTask.report()` має `@Scheduled` і `@SchedulerLock(name = "catalogReport")`.
+2. Перед запуском ShedLock намагається записати блокування в таблицю `shedlock` (час береться з бази, `usingDbTime`).
+3. Інстанс, якому вдалось, виконує метод. Інший інстанс бачить активне блокування і пропускає запуск.
+4. `lockAtLeastFor` не дає другому інстансу виконати метод одразу після першого, `lockAtMostFor` знімає блокування, якщо інстанс впав.
 
 ## 4. Детальний опис кожного класу й методу
 
-**Контракт**
-- **`catalog_lookup.proto`**: сервіс `CatalogLookup` з методами `GetLatestSnapshot`, `GetSnapshotByDate`, `GetBookActivity` і повідомленнями запитів та відповідей. Дати передаються текстом ISO.
+**library-service: `remote.resilience`**
+- **`ResilientCatalogSnapshotLookup`**: реалізує `CatalogSnapshotLookup`. Методи `latest` та `onDate` мають `@Retry` і `@CircuitBreaker(name = "catalogRemote")` та делегують адаптеру. `latestRejected` і `onDateRejected` викликаються, коли вимикач розімкнений, і кидають `RemoteCircuitOpenException`.
+- **`ResilientBookActivityLookup`**: те саме для `BookActivityLookup.activityOf`; `activityRejected` кидає `RemoteCircuitOpenException`.
+- **`ResilienceConfig`**: бін `resilientCatalogSnapshotLookup` і `resilientBookActivityLookup` (`@Primary`, обгортають адаптери за іменами `catalogSnapshotLookup`, `bookActivityLookup`); бінни `RegistryEventConsumer` для логування.
+- **`ResilienceLogging`**: `retryLogger` пише `WARN` на кожну повторну спробу та на вичерпання спроб; `circuitBreakerLogger` пише `WARN` на кожну зміну стану та на кожен відхилений виклик.
 
-**library-service**
-- **`CatalogSnapshotLookup`**, **`BookActivityLookup`**: порти. Їх використовують сервіс і контролер, а не клієнти.
-- **`CatalogSnapshotView`**, **`BookActivityView`**: власні види даних. Імена полів збігаються з JSON сервісу B.
-- **`CatalogHttpApi`**: декларативний HTTP-клієнт (`@HttpExchange`, `@GetExchange`).
-- **`HttpAdapterConfiguration.catalogHttpApi`**: створює `RestClient` із `SimpleClientHttpRequestFactory`; тайм-аути підключення та читання беруться з конфігурації. Активна, якщо `catalog.remote.adapter=http` (значення за замовчуванням).
-- **`HttpCatalogSnapshotLookup`**, **`HttpBookActivityLookup`**: HTTP-адаптери портів.
-- **`HttpErrorTranslator.translate`**: 404 перетворює на `RemoteDataNotFoundException`, будь-яку іншу помилку клієнта на `RemoteServiceUnavailableException`.
-- **`GrpcAdapterConfiguration`**: створює `ManagedChannel` за адресою з конфігурації та blocking stub. Активна, якщо `catalog.remote.adapter=grpc`. Канал закривається разом із застосунком.
-- **`GrpcCatalogSnapshotLookup`**, **`GrpcBookActivityLookup`**: gRPC-адаптери портів; кожен виклик іде через `withDeadlineAfter`.
-- **`GrpcErrorTranslator.translate`**: `NOT_FOUND` перетворює на `RemoteDataNotFoundException`, решту кодів на `RemoteServiceUnavailableException`.
-- **`ClientAdapter.from`**: розбирає значення властивості; невідоме значення викликає `IllegalStateException`.
-- **`RemoteCatalogProperties`**: прив'язка властивостей `catalog.remote.*`; без значення адаптер дорівнює `http`.
-- **`RemoteCatalogConfig.selectedClientAdapter`**: перевіряє значення під час запуску, тому помилка зупиняє застосунок.
-- **`CatalogInsightService`**: `latestSnapshot`, `snapshotOn`, `bookActivity` (перед запитом перевіряє існування книги через `BookService`).
-- **`CatalogInsightController`**: три ендпоінти з таблиці розділу 1.
-- **`RestExceptionHandler.handleRemoteNotFound`** і **`handleRemoteUnavailable`**: відповіді 404 і 503.
+**library-service: `idempotency`**
+- **`IdempotencyFilter`**: `shouldNotFilter` пропускає все, окрім `POST` на налаштований шлях. `doFilterInternal` реалізує відтворення, резервування, збереження й скидання. `ContentCachingResponseWrapper` дозволяє прочитати статус і тіло відповіді після всіх обробників винятків.
+- **`IdempotencyStore`**: інтерфейс сховища: `findCompleted`, `tryClaim`, `complete`, `release`.
+- **`JdbcIdempotencyStore`**: SQL-реалізація. `tryClaim` вставляє рядок з `ON CONFLICT DO NOTHING`, а якщо рядок існує і `IN_PROGRESS` застарів, перехоплює його.
+- **`StoredResponse`**: статус, `Content-Type`, `Location`, тіло.
+- **`IdempotencyProperties`**: `idempotency.path` (за замовчуванням `/api/books`) і `idempotency.in-progress-timeout`.
+- **`IdempotencyConfig`**: створює сховище й фільтр.
 
 **scheduler-service**
-- **`CatalogLookupService`**: `latestSnapshot`, `snapshotOn`, `activityOf`; повертають `Optional`.
-- **`InternalCatalogController`**: REST `/internal/catalog/snapshots/latest`, `/snapshots/{date}`, `/books/{bookId}/activity`; порожній результат дає 404.
-- **`CatalogLookupGrpcService`**: реалізація rpc; порожній результат дає `Status.NOT_FOUND`, некоректна дата дає `INVALID_ARGUMENT`.
-- **`GrpcServerLifecycle`**: `SmartLifecycle`; сервер стартує й зупиняється разом із застосунком.
-- **`GrpcServerConfiguration`**: створюється лише за `grpc.server.enabled=true`; порт з `grpc.server.port`.
+- **`ShedLockConfig`**: `@EnableScheduling`, `@EnableSchedulerLock`, бін `LockProvider` на `JdbcTemplateLockProvider` з часом бази даних.
+- **`CatalogReportTask`**: `report()` рахує книги через `BookCountProvider` і пише в лог ідентифікатор інстанса та кількість. Інтервал і тривалості блокування беруться з `scheduler.catalog-report.*`.
 
 ## 5. Тести
 
-Нових тестів: 80 (`library-service` 50, `scheduler-service` 30).
+Нових тестів: 50 (`library-service` 40, `scheduler-service` 10).
 
 ### library-service
 
 | Клас | Тестів | Що перевіряє |
 |---|---|---|
-| `ClientAdapterTest` | 5 | розбір значення, невідоме значення, значення за замовчуванням |
-| `RemoteCatalogConfigTest` | 4 | вибір HTTP або gRPC для обох портів, збій запуску з невідомим значенням |
-| `HttpCatalogLookupTest` | 10 | відповіді 200, 404, 500, 503, 403; відмова підключення; тайм-аут читання |
-| `GrpcCatalogLookupTest` | 10 | відповіді, `NOT_FOUND`, `INTERNAL`, `UNAVAILABLE`, `INVALID_ARGUMENT`, `deadline`, відмова підключення |
-| `ExceptionBoundaryTest` | 1 | поза пакетами адаптерів немає `RestClientException`, `StatusRuntimeException`, `io.grpc` |
-| `CatalogInsightServiceTest` | 4 | делегування портам; невідома книга не викликає порт |
-| `CatalogInsightControllerTest` | 7 | коди 200, 400, 404, 503 |
-| `RemoteConfigDefaultsTest` | 7 | значення за замовчуванням, змінні оточення, `compose.yml`, явні тайм-аути |
-| `RestExceptionHandlerTest` | 2 нові | 404 і 503 для власних винятків |
+| `ResilientLookupTest` | 11 | повтор після тимчасових збоїв, вичерпання спроб, `NOT_FOUND` не повторюється, розмикання вимикача, відхилення без виклику сервісу, помилка «не знайдено» не розмикає вимикач, замикання після пробних викликів, логи спроб і змін стану |
+| `IdempotencyFilterTest` | 12 | перший запит, повтор з тим самим ключем, різні користувачі, різні ключі, без ключа, 5xx не зберігається, 4xx зберігається, виняток знімає резервування, запит у процесі дає 409, неавтентифікований запит, GET не чіпається |
+| `JdbcIdempotencyStoreTest` | 7 | SQL і параметри для резервування, перехоплення застарілого, збереження, видалення, пошук |
+| `IdempotencyConfigTest` | 4 | значення за замовчуванням, привʼязка властивостей, `application.yml`, changelog |
+| `ResilienceConfigDefaultsTest` | 4 | усі числові параметри в `application.yml` зі змінними оточення, винятки для retry і breaker |
+| `RestExceptionHandlerTest` | 1 новий | 503 для `RemoteCircuitOpenException` |
+| `CatalogInsightControllerTest` | 1 новий | 503 з поясненням при розімкненому вимикачі |
 
 ### scheduler-service
 
 | Клас | Тестів | Що перевіряє |
 |---|---|---|
-| `CatalogLookupServiceTest` | 6 | знімки й активність книги, порожні результати |
-| `InternalCatalogControllerTest` | 7 | коди 200, 400, 404 і тіло відповіді |
-| `CatalogLookupGrpcServiceTest` | 7 | відповіді rpc, `NOT_FOUND`, `INVALID_ARGUMENT` |
-| `GrpcServerLifecycleTest` | 3 | запуск і зупинка сервера |
-| `GrpcServerConfigurationTest` | 4 | сервер вимкнений за замовчуванням; стартує й зупиняється разом із контекстом |
-| `GrpcServerDefaultsTest` | 3 | `grpc.server.enabled=false`, порт 9090, змінна `GRPC_SERVER_ENABLED` |
+| `CatalogReportTaskTest` | 4 | запис у лог, анотації `@Scheduled` і `@SchedulerLock`, другий виклик під блокуванням пропускається, два контексти з одним сховищем виконують метод один раз |
+| `ShedLockConfigTest` | 6 | конфігурація, параметри з `application.yml`, таблиця `shedlock` |
 
 ## 6. Відповідність вимогам
 
 | Вимога | Як виконано | Де видно |
 |---|---|---|
-| 1. Декларативний HTTP-клієнт | `CatalogHttpApi` на `@HttpExchange` | `HttpCatalogLookupTest` |
-| 2. 2-3 порти | `CatalogSnapshotLookup`, `BookActivityLookup` | `CatalogInsightServiceTest` |
-| 3. Один `.proto` у модулі контрактів, класи не в репозиторії | `contracts`, генерація в `target/` | `mvn clean verify` |
-| 4. gRPC-сервер: життєвий цикл, вимкнений за замовчуванням, `NOT_FOUND` | `GrpcServerLifecycle`, `grpc.server.enabled` | `GrpcServerLifecycleTest`, `GrpcServerConfigurationTest`, `CatalogLookupGrpcServiceTest` |
-| 5. gRPC-клієнт як другий адаптер, канал з конфігурації, `deadline` | `GrpcAdapterConfiguration`, `withDeadlineAfter` | `GrpcCatalogLookupTest` |
-| 6. Вибір адаптера властивістю, невідоме значення зупиняє запуск | `ClientAdapter`, `RemoteCatalogConfig` | `RemoteCatalogConfigTest` |
-| 7. Адреси з властивостей зі змінними оточення | `SCHEDULER_HTTP_URL`, `SCHEDULER_GRPC_TARGET` | `RemoteConfigDefaultsTest` |
-| 8. Явні тайм-аути та `deadline` | `catalog.remote.http.*-timeout`, `catalog.remote.grpc.deadline` | `HttpCatalogLookupTest`, `GrpcCatalogLookupTest` |
-| 9. Єдина обробка помилок, 404 і 503 | `*ErrorTranslator`, `RestExceptionHandler` | `ExceptionBoundaryTest`, `CatalogInsightControllerTest` |
+| 1a. Декоратор порту, контролери без типів Resilience4j | `ResilientCatalogSnapshotLookup`, `ResilientBookActivityLookup` | `ResilientLookupTest`, `ExceptionBoundaryTest` |
+| 1b. Retry лише для тимчасових помилок | `retry-exceptions`, `ignore-exceptions` | `ResilientLookupTest`, `ResilienceConfigDefaultsTest` |
+| 1c. Circuit breaker, «не знайдено» не збій | `record-exceptions`, `ignore-exceptions` | `ResilientLookupTest` |
+| 1d. Fallback, окремий виняток, 503 з поясненням | `RemoteCircuitOpenException`, `RestExceptionHandler` | `ResilientLookupTest`, `CatalogInsightControllerTest` |
+| 1e. Параметри в YAML | блок `resilience4j` у `application.yml` | `ResilienceConfigDefaultsTest` |
+| 1f. Логи спроб і змін стану | `ResilienceLogging` | `ResilientLookupTest`, консоль |
+| 2a. `Idempotency-Key` на POST | `IdempotencyFilter` на `POST /api/books` | `IdempotencyFilterTest` |
+| 2b. Повтор отримує збережену відповідь, без дубліката | `IdempotencyStore` | `IdempotencyFilterTest`, Postman 02-04 |
+| 2c. Ключ прив'язаний до користувача, 5xx не зберігається, без заголовка як завжди | унікальна пара `username`, `idempotency_key` | `IdempotencyFilterTest` |
+| 3a. Один `@Scheduled` метод | `CatalogReportTask.report` | `CatalogReportTaskTest` |
+| 3b. ShedLock із блокуванням у БД | `ShedLockConfig`, таблиця `shedlock` | `CatalogReportTaskTest`, `ShedLockConfigTest` |
+| 3c. Два інстанси, виконує один | один `lockProvider` на одну БД | два запуски `SchedulerApplication` |
 
 ## 7. Запуск і перевірка
 
@@ -132,32 +136,20 @@
 mvn clean verify
 ```
 
-У IntelliJ після першого відкриття: Maven, **Reload All Maven Projects**, потім **Generate Sources and Update Folders**, щоб підтягнулись згенеровані класи з `contracts/target`.
+Запуск у IDE: Postgres, Keycloak, RabbitMQ, потім `SchedulerApplication` і `LibraryApplication`.
 
-Запуск у IDE: Postgres, Keycloak, потім `SchedulerApplication` і `LibraryApplication`. Для gRPC-режиму:
+Ручна перевірка (Postman `Library.lab10.postman_collection.json`):
 
-| Сервіс | Змінна оточення |
-|---|---|
-| `SchedulerApplication` | `GRPC_SERVER_ENABLED=true` |
-| `LibraryApplication` | `CATALOG_CLIENT_ADAPTER=grpc` |
-
-Запуск у Docker:
-```
-mvn clean package
-docker compose --profile apps up -d --build
-```
-
-Ручна перевірка (Postman `Library.lab9.postman_collection.json`):
-
-1. Режим `http` (за замовчуванням): запити 01-08 мають пройти успішно (між запитами 1 с, бо події доходять асинхронно).
-2. Перезапустити обидва сервіси в режимі gRPC і повторити запити 01-08: відповіді ті самі.
-3. Зупинити `scheduler-service`, виконати запит 09: відповідь 503.
-4. Запустити `LibraryApplication` з `CATALOG_CLIENT_ADAPTER=ftp`: застосунок завершується з помилкою `Unknown value 'ftp'`.
+1. Запити 01-09: створення книги з ключем, повтор з тим самим ключем (та сама відповідь, `Idempotency-Replayed: true`), у списку одна книга з таким ISBN, створення без ключа, знімок каталогу, 404 для невідомої дати.
+2. Зупинити `SchedulerApplication`. Запит 10 двічі: у логах `LibraryApplication` записи про повторні спроби, потім про перехід вимикача в `OPEN`. Одразу після цього запит 11: 503 із повідомленням `circuit breaker is open`.
+3. Через 10 секунд вимикач переходить у `HALF_OPEN`. Запустити `SchedulerApplication`, виконати запит 06: вимикач замикається, лог показує `HALF_OPEN -> CLOSED`.
+4. ShedLock: запустити `SchedulerApplication` двічі. Для другого інстанса додати змінні оточення `SERVER_PORT=8082`, `INSTANCE_ID=instance-b` (для першого можна `INSTANCE_ID=instance-a`). Лише один інстанс пише `CatalogReportTask executed by instance ...`, другий пише в DEBUG-лозі `Not executing 'catalogReport'. It's locked.`. Рядки блокувань видно в базі: `select * from shedlock;`.
 
 ## 8. Обмеження та примітки
 
-- `/internal/**` у `scheduler-service` відкритий без токена (gRPC теж без автентифікації). Це внутрішні адреси, які не слід публікувати назовні.
-- gRPC працює без TLS (`usePlaintext`).
-- Повторних спроб і circuit breaker немає: виклик завершується помилкою після тайм-ауту, і клієнт отримує 503.
-- Кількість подій книги береться з журналу, який наповнює RabbitMQ (лаба 8); подія доходить із невеликою затримкою.
-- Генерація gRPC-класів потребує завантаження `protoc` з Maven Central під час першої збірки.
+- Повторні спроби й circuit breaker охоплюють лише виклики з `library-service` до `scheduler-service`.
+- Один вимикач `catalogRemote` на всі три дії: вони звертаються до одного сервісу.
+- Сховище ідемпотентності не очищається автоматично; старі записи треба видаляти окремо.
+- Ключ не перевіряє, чи збігається тіло повторного запиту з первинним: за тим самим ключем повертається збережена відповідь.
+- Лише `POST /api/books` підтримує `Idempotency-Key`; шлях задається властивістю `idempotency.path`.
+- Усі інстанси `scheduler-service` мають користуватись однією базою даних, інакше блокування не діє.

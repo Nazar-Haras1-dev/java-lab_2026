@@ -49,6 +49,12 @@ public class RestExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
     }
 
+    @ExceptionHandler(RemoteCircuitOpenException.class)
+    public ProblemDetail handleRemoteCircuitOpen(RemoteCircuitOpenException ex) {
+        log.warn("Remote catalog call rejected by open circuit breaker: {}", ex.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ProblemDetail handleValidation(MethodArgumentNotValidException ex) {
         String details = ex.getBindingResult().getFieldErrors().stream()

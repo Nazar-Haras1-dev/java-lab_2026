@@ -9,7 +9,7 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 @Aspect
-@Component
+@Component("methodRetryAspect")
 @Order(1)
 public class RetryAspect {
 

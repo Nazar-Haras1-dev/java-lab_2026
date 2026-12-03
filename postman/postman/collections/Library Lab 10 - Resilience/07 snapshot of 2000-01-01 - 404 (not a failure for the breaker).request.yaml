@@ -1,0 +1,9 @@
+$kind: http-request
+name: 07 snapshot of 2000-01-01 -> 404 (not a failure for the breaker)
+url: "{{baseUrl}}/api/catalog/snapshots/2000-01-01"
+method: GET
+scripts:
+  - type: afterResponse
+    code: pm.test('404', () => pm.response.to.have.status(404));
+    language: text/javascript
+order: 7000

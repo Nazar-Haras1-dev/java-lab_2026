@@ -48,6 +48,36 @@ catalog:
       target: ${SCHEDULER_GRPC_TARGET:localhost:9090}
       deadline: ${SCHEDULER_GRPC_DEADLINE:2s}
 
+resilience4j:
+  retry:
+    instances:
+      catalogRemote:
+        max-attempts: ${CATALOG_RETRY_MAX_ATTEMPTS:3}
+        wait-duration: ${CATALOG_RETRY_WAIT_DURATION:300ms}
+        retry-exceptions:
+          - com.example.library.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - com.example.library.exception.RemoteDataNotFoundException
+          - com.example.library.exception.RemoteCircuitOpenException
+  circuitbreaker:
+    instances:
+      catalogRemote:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: ${CATALOG_CB_WINDOW_SIZE:10}
+        minimum-number-of-calls: ${CATALOG_CB_MIN_CALLS:5}
+        failure-rate-threshold: ${CATALOG_CB_FAILURE_RATE:50}
+        wait-duration-in-open-state: ${CATALOG_CB_OPEN_DURATION:10s}
+        permitted-number-of-calls-in-half-open-state: ${CATALOG_CB_HALF_OPEN_CALLS:3}
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - com.example.library.exception.RemoteServiceUnavailableException
+        ignore-exceptions:
+          - com.example.library.exception.RemoteDataNotFoundException
+
+idempotency:
+  path: /api/books
+  in-progress-timeout: ${IDEMPOTENCY_IN_PROGRESS_TIMEOUT:30s}
+
 library:
   async:
     core-pool-size: 4

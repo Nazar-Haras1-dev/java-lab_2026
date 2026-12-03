@@ -1,0 +1,12 @@
+$kind: http-request
+name: 04 list books -> only one book with this ISBN
+url: "{{baseUrl}}/api/books"
+method: GET
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('200', () => pm.response.to.have.status(200));
+      const isbn = pm.collectionVariables.get('isbn');
+      pm.test('exactly one book created', () => pm.expect(pm.response.json().filter(b => b.isbn === isbn).length).to.eql(1));
+    language: text/javascript
+order: 4000

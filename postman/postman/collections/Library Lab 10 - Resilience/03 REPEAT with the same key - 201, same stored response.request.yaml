@@ -1,0 +1,25 @@
+$kind: http-request
+name: 03 REPEAT with the same key -> 201, same stored response
+url: "{{baseUrl}}/api/books"
+method: POST
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{idemKey}}"
+body:
+  type: json
+  content: |-
+    {
+      "title": "Domain-Driven Design",
+      "author": "Eric Evans",
+      "isbn": "{{isbn}}",
+      "publishedYear": 2003
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('201', () => pm.response.to.have.status(201));
+      pm.test('replayed header', () => pm.response.to.have.header('Idempotency-Replayed', 'true'));
+      pm.test('same id', () => pm.expect(String(pm.response.json().id)).to.eql(String(pm.collectionVariables.get('bookId'))));
+      pm.test('same Location', () => pm.expect(pm.response.headers.get('Location')).to.eql(pm.collectionVariables.get('firstLocation')));
+    language: text/javascript
+order: 3000

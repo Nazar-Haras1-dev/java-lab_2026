@@ -119,4 +119,14 @@ class RestExceptionHandlerTest {
         assertThat(result.getStatus()).isEqualTo(503);
         assertThat(result.getDetail()).isEqualTo("Catalog service unavailable");
     }
+
+    @Test
+    void handleRemoteCircuitOpen_openCircuit_returns503WithReason() {
+        RemoteCircuitOpenException ex = new RemoteCircuitOpenException("circuit breaker is open", null);
+
+        ProblemDetail result = handler.handleRemoteCircuitOpen(ex);
+
+        assertThat(result.getStatus()).isEqualTo(503);
+        assertThat(result.getDetail()).isEqualTo("circuit breaker is open");
+    }
 }

@@ -1,5 +1,6 @@
 package com.example.library.controller;
 
+import com.example.library.exception.RemoteCircuitOpenException;
 import com.example.library.exception.RemoteDataNotFoundException;
 import com.example.library.exception.RemoteServiceUnavailableException;
 import com.example.library.exception.ResourceNotFoundException;
@@ -105,5 +106,14 @@ class CatalogInsightControllerTest {
         when(service.latestSnapshot()).thenThrow(new RemoteServiceUnavailableException("down", new RuntimeException()));
 
         mockMvc.perform(get("/api/catalog/snapshots/latest")).andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void latestSnapshot_circuitOpen_returns503WithReason() throws Exception {
+        when(service.latestSnapshot()).thenThrow(new RemoteCircuitOpenException("circuit breaker is open", null));
+
+        mockMvc.perform(get("/api/catalog/snapshots/latest"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.detail").value("circuit breaker is open"));
     }
 }

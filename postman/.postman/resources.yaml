@@ -10,6 +10,7 @@ cloudResources:
     ../postman/collections/Library Lab 8 - Message brokers: 69bc79a5-eb9a-44c9-864f-f79cc5777606
     ../postman/collections/Library Lab 9 - Interservice communication: b1511ff2-28d7-4658-bb9d-e133ec1ecc79
     ../postman/collections/Library Lab 9 - Interservice communication Copy: de73a9d8-7af4-4f4a-8968-9048148f5e7e
+    ../postman/collections/Library Lab 10 - Resilience: dec71d68-926d-4203-b381-e1faca751892
 
 # All resources in the `postman/` folder are automatically registered in Local View.
 # Point to additional files outside the `postman/` folder to register them individually. Example:
